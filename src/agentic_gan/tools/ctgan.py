@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from ctgan import CTGAN
 
@@ -42,6 +43,17 @@ class TrainedCTGAN:
     n_train_rows: int = 0
     numeric_ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
     integer_valued: list[str] = field(default_factory=list)
+    log_columns: list[str] = field(default_factory=list)
+
+
+def signed_log(values: pd.Series) -> pd.Series:
+    """``sign(x) * log1p(|x|)``: compresses a long tail and keeps negative values."""
+    return np.sign(values) * np.log1p(np.abs(values))
+
+
+def signed_log_inverse(values: pd.Series) -> pd.Series:
+    """The inverse of ``signed_log``."""
+    return np.sign(values) * np.expm1(np.abs(values))
 
 
 def _infer_discrete(df: pd.DataFrame, target_col: str) -> list[str]:
@@ -77,6 +89,7 @@ def train_ctgan(
     seed: int = 42,
     fill_missing: Mapping[str, Any] | None = None,
     log_path: str | Path | None = None,
+    log_columns: Sequence[str] = (),
 ) -> TrainedCTGAN:
     """Fit CTGAN on the cleaned training split (features plus target, no NaN).
 
@@ -84,7 +97,8 @@ def train_ctgan(
     discrete. ``fill_missing`` maps column -> fill value and is applied before the NaN
     check; without it any NaN raises. ``device`` is "cpu", "cuda" or "auto". Per-epoch
     generator and discriminator losses are returned and, if ``log_path`` is given,
-    written to CSV.
+    written to CSV. CTGAN learns ``log_columns`` (whole-number amounts) on the signed log
+    scale; sampled rows come back on the original scale, rounded.
     """
     if target_col not in train_df.columns:
         raise ValueError(f"target_col {target_col!r} not in train_df")
@@ -99,6 +113,13 @@ def train_ctgan(
     if fill_missing:
         df = df.fillna(dict(fill_missing))
     _check_no_missing(df)
+    original_dtypes = {c: str(t) for c, t in df.dtypes.items()}
+    logged = list(log_columns)
+    unknown = [c for c in logged if c not in df.columns]
+    if unknown:
+        raise ValueError(f"log_columns not in train_df: {unknown}")
+    for col in logged:
+        df[col] = signed_log(df[col])
 
     if discrete_columns is None:
         discrete = _infer_discrete(df, target_col)
@@ -136,7 +157,7 @@ def train_ctgan(
     numeric = [c for c in df.columns if c not in discrete and pd.api.types.is_numeric_dtype(df[c])]
     return TrainedCTGAN(
         model=model, target_col=target_col, discrete_columns=discrete,
-        columns=df.columns.tolist(), dtypes={c: str(t) for c, t in df.dtypes.items()},
+        columns=df.columns.tolist(), dtypes=original_dtypes, log_columns=logged,
         params=params, loss_history=losses, train_seconds=seconds, n_train_rows=len(df),
         numeric_ranges={c: (float(df[c].min()), float(df[c].max())) for c in numeric},
         integer_valued=[c for c in numeric if bool((df[c] == df[c].round()).all())],
@@ -149,6 +170,8 @@ def _restore_dtypes(sample: pd.DataFrame, model: TrainedCTGAN) -> pd.DataFrame:
         sample[col] = sample[col].clip(low, high)
     for col in model.integer_valued:
         sample[col] = sample[col].round()
+    for col in getattr(model, "log_columns", ()):  # absent on older checkpoints
+        sample[col] = signed_log_inverse(sample[col]).round()
     for col, dtype in model.dtypes.items():
         if dtype.startswith(("int", "uint")):
             sample[col] = sample[col].round().astype(dtype)

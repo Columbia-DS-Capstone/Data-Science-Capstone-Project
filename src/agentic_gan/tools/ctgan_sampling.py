@@ -20,7 +20,7 @@ once. The fill levels are the first ``n`` rows of that table, so they are nested
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
@@ -54,7 +54,8 @@ class GeneratorRecipe:
     ``selection_mode`` is a recipe choice, not a retry knob: ``"none"`` is V2, ``"realism"`` and
     ``"boundary"`` are V3. ``pool_multiplier`` sizes the pool they select from (times the largest
     fill) and ``boundary_low`` / ``boundary_high`` bound the predicted probability that
-    ``boundary`` keeps.
+    ``boundary`` keeps. ``log_columns`` are skewed amounts CTGAN learns on the signed log
+    scale.
     """
 
     epochs: int
@@ -68,6 +69,7 @@ class GeneratorRecipe:
     pool_multiplier: int = 5
     boundary_low: float = 0.10
     boundary_high: float = 0.60
+    log_columns: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if self.sampling_mode not in SAMPLING_MODES:
@@ -109,6 +111,8 @@ def recipe_for(dataset: str) -> GeneratorRecipe:
             sampling_mode="unconditional",
             rule_filter=True,
             rake_columns=["SEX", "EDUCATION", "MARRIAGE", "PAY_1"],
+            log_columns=[f"{name}{month}" for name in ("PAY_AMT", "BILL_AMT")
+                         for month in range(1, 7)],
         )
     return GeneratorRecipe(
         epochs=300,

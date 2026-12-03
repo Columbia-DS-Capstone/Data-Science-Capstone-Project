@@ -127,7 +127,16 @@ def test_recipe_for_default_is_the_v2_recipe():
         sampling_mode="unconditional",
         rule_filter=True,
         rake_columns=["SEX", "EDUCATION", "MARRIAGE", "PAY_1"],
+        log_columns=[f"PAY_AMT{m}" for m in range(1, 7)] + [f"BILL_AMT{m}" for m in range(1, 7)],
     )
+
+
+def test_signed_log_and_its_inverse_return_the_original_amounts():
+    from agentic_gan.tools.ctgan import signed_log, signed_log_inverse
+
+    amounts = pd.Series([-165580, -1, 0, 1, 2500, 1684259])
+    restored = signed_log_inverse(signed_log(amounts)).round().astype(amounts.dtype)
+    pd.testing.assert_series_equal(restored, amounts)
 
 
 @pytest.mark.parametrize("dataset", ["polish", "ieee_cis", "anything_else"])

@@ -1692,6 +1692,7 @@ def _train_ctgan(
         discrete_columns=discrete,
         log_path=loss_path,
         seed=request.config.split_seed,
+        **({"log_columns": knobs["log_columns"]} if knobs["log_columns"] else {}),
         **trainable,
     )
     save_model(model, checkpoint)

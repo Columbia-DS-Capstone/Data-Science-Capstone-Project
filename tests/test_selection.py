@@ -625,7 +625,7 @@ def test_knobs_other_than_bank_default_to_v1(tmp_path):
         "epochs": 300, "batch_size": 500, "pac": 10, "discriminator_steps": 1,
         "sampling_mode": "conditional", "rule_filter": False, "rake_columns": [],
         "selection_mode": "none", "pool_multiplier": 5,
-        "boundary_low": 0.10, "boundary_high": 0.60,
+        "boundary_low": 0.10, "boundary_high": 0.60, "log_columns": [],
     }
     moved = _generator_knobs("polish", 2, {"pac": 20, "sampling_mode": "unconditional"})
     assert moved["pac"] == 20 and moved["sampling_mode"] == "unconditional"
@@ -1869,7 +1869,7 @@ def test_rule_hash_stable_after_step7(tmp_path):
     # Covers WGAN defaults, TimeGAN defaults, the dataset recipe, and targeted retry options.
     # Moved when the recipe gained selection_mode, pool_multiplier, boundary_low and
     # boundary_high (#100), and again when TimeGAN defaults joined the fingerprint (#137).
-    post_step7_hash = "5dc1af5e0ad81f3b8c706de3991b5c99e95cdbd6d60c673efa0fbab979453623"
+    post_step7_hash = "0ac3db6a4e8f3d1e5a6a22a82a41c78a094b86670864be13f2c9d9f617260c5f"
     config = _config(tmp_path)
     assert _rule_hash(config) == post_step7_hash
 
