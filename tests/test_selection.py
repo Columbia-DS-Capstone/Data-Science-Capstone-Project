@@ -26,6 +26,7 @@ from agentic_gan.agents.model_selection import (
 )
 from agentic_gan.llm import FakeLLM, RuleOverrideError
 from agentic_gan.orchestrator.decisions import read_decisions
+from agentic_gan.orchestrator.graph import config_for_dataset
 from agentic_gan.orchestrator.manifest import create_run
 from agentic_gan.orchestrator.stubs import default_agents
 from agentic_gan.schemas import (
@@ -42,6 +43,7 @@ from agentic_gan.schemas import (
     Verdict,
     fill_rows,
 )
+from agentic_gan.tools import ctgan_sampling
 from agentic_gan.tools.ctgan_sampling import recipe_for
 from agentic_gan.tools.quality_privacy import PRIVACY_CHECKS
 from agentic_gan.tools.selection import (
@@ -55,6 +57,8 @@ from agentic_gan.tools.selection import (
     select_generator,
     temporal_facts,
 )
+
+pytestmark = pytest.mark.usefixtures("short_bank_recipe")
 
 
 def _column(name, kind, missing=0):
@@ -625,7 +629,7 @@ def test_knobs_other_than_bank_default_to_v1(tmp_path):
         "epochs": 300, "batch_size": 500, "pac": 10, "discriminator_steps": 1,
         "sampling_mode": "conditional", "rule_filter": False, "rake_columns": [],
         "selection_mode": "none", "pool_multiplier": 5,
-        "boundary_low": 0.10, "boundary_high": 0.60,
+        "boundary_low": 0.10, "boundary_high": 0.60, "train_rows": "all",
     }
     moved = _generator_knobs("polish", 2, {"pac": 20, "sampling_mode": "unconditional"})
     assert moved["pac"] == 20 and moved["sampling_mode"] == "unconditional"
@@ -1074,8 +1078,10 @@ def test_retry_limits_pin_a_setting_whose_bound_cannot_hold_it():
 
 # Attempt-2 previous settings are the Bank recipe (F1), not CTGAN_DEFAULTS. Unbound knobs in
 # FakeLLM answers must match those pins or the runtime rejects them as out of bounds.
+# At 300 epochs, as under the short_bank_recipe fixture (this is read before it patches).
 BANK_PREVIOUS = {
-    name: getattr(recipe_for("bank_marketing"), name) for name in SEVEN_KNOBS
+    **{name: getattr(recipe_for("bank_marketing"), name) for name in SEVEN_KNOBS},
+    "epochs": 300,
 }
 
 PROPOSAL = {
@@ -1865,11 +1871,13 @@ def test_backup_eligible_false_when_fallback_is_not_wgan_gp():
     assert "not wgan_gp" in reason
 
 
-def test_rule_hash_stable_after_step7(tmp_path):
+def test_rule_hash_stable_after_step7(tmp_path, monkeypatch):
     # Covers WGAN defaults, TimeGAN defaults, the dataset recipe, and targeted retry options.
     # Moved when the recipe gained selection_mode, pool_multiplier, boundary_low and
-    # boundary_high (#100), and again when TimeGAN defaults joined the fingerprint (#137).
-    post_step7_hash = "5dc1af5e0ad81f3b8c706de3991b5c99e95cdbd6d60c673efa0fbab979453623"
+    # boundary_high (#100), when TimeGAN defaults joined the fingerprint (#137), and when the
+    # Bank recipe moved to positive rows and 3,000 epochs (#153).
+    monkeypatch.setattr("agentic_gan.agents.model_selection.recipe_for", ctgan_sampling.recipe_for)
+    post_step7_hash = "cc29cc3084f19b72810d44817d61f91aa1d7e8b9c891931006a90ce667387999"
     config = _config(tmp_path)
     assert _rule_hash(config) == post_step7_hash
 
@@ -1888,3 +1896,33 @@ def test_changing_timegan_defaults_changes_rule_hash(tmp_path, monkeypatch):
     original_hash = _rule_hash(config)
     monkeypatch.setattr(ms, "TIMEGAN_DEFAULTS", {**ms.TIMEGAN_DEFAULTS, "epochs": 999})
     assert _rule_hash(config) != original_hash
+
+
+@pytest.mark.parametrize("positives", [500])
+def test_bank_fits_on_positive_rows_only_for_3000_epochs(tmp_path, gan, monkeypatch, positives):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.recipe_for", ctgan_sampling.recipe_for)
+    fitted = []
+
+    def train(train_df, target_col, **kwargs):
+        fitted.append(train_df)
+        return gan.train(train_df, target_col, **kwargs)
+
+    monkeypatch.setattr("agentic_gan.tools.ctgan.train_ctgan", train)
+    config = _config(tmp_path, gan_bounds=dict(config_for_dataset("bank_marketing").gan_bounds))
+    request, run, _path = _request(tmp_path, config, _bank_frame(), positives, 2000 - positives)
+    output = run_model_selection(request, run)
+    assert len(fitted[0]) == positives
+    assert set(fitted[0]["y"]) == {1}
+    assert gan.trains[0][1]["epochs"] == 3000
+    logged = read_decisions(run).query("rule == 'hyperparameters'").inputs.iloc[-1]
+    assert (logged["epochs"], logged["training_rows"], logged["train_rows"]) == (
+        3000, positives, "positive",
+    )
+    assert output.hyperparameters["training_rows"] == positives
+
+
+@pytest.mark.parametrize("privacy", [False, True])
+def test_long_recipe_epochs_fall_only_after_a_privacy_failure(privacy):
+    long = {**CTGAN_DEFAULTS, "epochs": 3000}
+    limits = _retry_limits(long, {"epochs": (300, 3000)}, privacy=privacy)
+    assert limits.numeric["epochs"] == ((300, 3000) if privacy else (3000, 3000))

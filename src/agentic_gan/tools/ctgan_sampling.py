@@ -33,6 +33,7 @@ from sklearn.preprocessing import OneHotEncoder
 from agentic_gan.tools.quality_fidelity import Rule
 
 SAMPLING_MODES = ("conditional", "unconditional")
+TRAIN_ROWS = ("all", "positive")
 POOL_ROWS = 60_000
 CONDITIONAL_POOL_FACTOR = 3  # conditional pool = this many times the largest fill
 RAKE_BINS = 5  # a numeric rake column is cut into this many quantile bins of the real rows
@@ -54,7 +55,8 @@ class GeneratorRecipe:
     ``selection_mode`` is a recipe choice, not a retry knob: ``"none"`` is V2, ``"realism"`` and
     ``"boundary"`` are V3. ``pool_multiplier`` sizes the pool they select from (times the largest
     fill) and ``boundary_low`` / ``boundary_high`` bound the predicted probability that
-    ``boundary`` keeps.
+    ``boundary`` keeps. ``train_rows`` is the part of the cleaned training split CTGAN learns
+    from: every row, or only the positive (minority) rows.
     """
 
     epochs: int
@@ -68,8 +70,11 @@ class GeneratorRecipe:
     pool_multiplier: int = 5
     boundary_low: float = 0.10
     boundary_high: float = 0.60
+    train_rows: str = "all"
 
     def __post_init__(self):
+        if self.train_rows not in TRAIN_ROWS:
+            raise ValueError(f"train_rows must be one of {TRAIN_ROWS}, not {self.train_rows!r}")
         if self.sampling_mode not in SAMPLING_MODES:
             raise ValueError(
                 f"sampling_mode must be one of {SAMPLING_MODES}, not {self.sampling_mode!r}"
@@ -89,16 +94,20 @@ def _check_selection(mode: str, multiplier: int, low: float, high: float) -> Non
 
 
 def recipe_for(dataset: str) -> GeneratorRecipe:
-    """The first attempt's options: the V2 recipe for Bank and Default, V1 for the rest."""
+    """The first attempt's options: the V2 recipe for Bank and Default, V1 for the rest.
+
+    Bank also learns from its positive rows only, for 3,000 epochs (issue #153).
+    """
     if dataset == "bank_marketing":
         return GeneratorRecipe(
-            epochs=300,
+            epochs=3000,
             batch_size=500,
             pac=5,
             discriminator_steps=3,
             sampling_mode="unconditional",
             rule_filter=True,
             rake_columns=["job", "month", "poutcome", "marital", "day_of_month"],
+            train_rows="positive",
         )
     if dataset == "default":
         return GeneratorRecipe(

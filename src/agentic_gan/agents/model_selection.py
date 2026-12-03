@@ -949,7 +949,8 @@ def _retry_limits(
 
     A setting with no config bound is pinned to its current value, and so is one whose bound
     holds no integer or does not contain the current value. After a privacy failure epochs may
-    not rise: a longer-trained generator copies more real rows.
+    not rise: a longer-trained generator copies more real rows. Without one, epochs above the
+    ladder cap (a long recipe such as Bank's) may not fall.
 
     "Nothing tunable" (return None) means every numeric setting is pinned AND the categorical
     options cannot move. sampling_mode and rule_filter always have at least two legal values in
@@ -965,6 +966,8 @@ def _retry_limits(
             low = high = current
         if name == "epochs" and privacy:
             high = min(high, current)
+        elif name == "epochs" and current > LADDER_EPOCHS_CAP:
+            low = max(low, current)
         if low > high or not low <= current <= high:
             low = high = current
         numeric[name] = (low, high)
@@ -1084,8 +1087,14 @@ def _apply_ladder_invariants(
     privacy_failed: bool,
     allowed_rake: Sequence[str],
 ) -> dict:
-    """Global invariants (d): privacy epochs, bounds, batch%pac, options, rake subset."""
+    """Global invariants (d): epochs, bounds, batch%pac, options, rake subset.
+
+    After a privacy failure epochs never rise. Without one, epochs above the ladder cap never
+    fall.
+    """
     out = _copy_seven(candidate)
+    if not privacy_failed and int(previous["epochs"]) > LADDER_EPOCHS_CAP:
+        out["epochs"] = max(int(out["epochs"]), int(previous["epochs"]))
     for name in SETTING_NAMES:
         out[name] = _numeric_bound(name, int(out[name]), gan_bounds, int(previous[name]))
     if privacy_failed:
@@ -1205,7 +1214,10 @@ def _ladder_retry(
             int(previous["discriminator_steps"]) + 2, LADDER_STEPS_CAP
         )
         proposed["pac"] = 5
-        proposed["epochs"] = min(int(previous["epochs"]) + EPOCH_STEP, LADDER_EPOCHS_CAP)
+        # The cap limits the rise; a recipe that already trains longer keeps its epochs.
+        proposed["epochs"] = max(
+            int(previous["epochs"]), min(int(previous["epochs"]) + EPOCH_STEP, LADDER_EPOCHS_CAP)
+        )
         candidates.append((3, row3_triggers[0], proposed))
 
     # Row 4: privacy.
@@ -1675,19 +1687,27 @@ def _train_ctgan(
         )
         return GeneratorOutput(status=Status.SKIPPED, reason=reason, rationale=reason)
     knobs.update(trainable)
+    positive_rows = train[train[target].eq(positive)]
+    fit_rows = positive_rows if knobs["train_rows"] == "positive" else train
     log_decision(
         "model_selection", "hyperparameters",
-        {"attempt": attempt, **knobs, "seed": request.config.split_seed, "generator": "ctgan"},
+        {
+            "attempt": attempt,
+            **knobs,
+            "training_rows": len(fit_rows),
+            "seed": request.config.split_seed,
+            "generator": "ctgan",
+        },
         "SET", "CTGAN settings are inside gan_bounds.", run=run,
     )
     log_progress(
         "model_selection",
-        f"train CTGAN attempt={attempt} epochs={trainable['epochs']} rows={len(train)}",
+        f"train CTGAN attempt={attempt} epochs={trainable['epochs']} rows={len(fit_rows)}",
         tool="train_ctgan",
         next_action="save checkpoint and sample fill levels",
     )
     model = train_ctgan(
-        train,
+        fit_rows,
         target,
         discrete_columns=discrete,
         log_path=loss_path,
@@ -1704,7 +1724,7 @@ def _train_ctgan(
     rows = sample_for_fill(
         model,
         train,
-        train[train[target].eq(positive)],
+        positive_rows,
         counts,
         sampling_mode=knobs["sampling_mode"],
         rule_filter=knobs["rule_filter"],
@@ -1733,7 +1753,12 @@ def _train_ctgan(
         status=Status.SUCCESS,
         generator="ctgan",
         rationale=result.rationale,
-        hyperparameters={"attempt": attempt, **knobs, "seed": request.config.split_seed},
+        hyperparameters={
+            "attempt": attempt,
+            **knobs,
+            "training_rows": len(fit_rows),
+            "seed": request.config.split_seed,
+        },
         checkpoint_path=checkpoint.resolve(),
         loss_history_path=loss_path.resolve(),
         synthetic_sets=sets,

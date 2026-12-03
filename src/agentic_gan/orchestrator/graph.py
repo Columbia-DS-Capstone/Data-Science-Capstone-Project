@@ -66,18 +66,23 @@ DEFAULT_GAN_BOUNDS = {
     "discriminator_steps": (1, 5),
     "batch_size": (250, 1000),
 }
+# Bank's generator trains for 3,000 epochs on its positive rows (issue #153).
+BANK_EPOCH_BOUNDS = (300, 3000)
 
 
 def config_for_dataset(dataset: str) -> RunConfig:
     if dataset not in DATASETS:
         raise ValueError(f"unknown dataset {dataset!r}; choose from {', '.join(DATASETS)}")
     source = DATASETS[dataset]
+    gan_bounds = dict(DEFAULT_GAN_BOUNDS)
+    if dataset == "bank_marketing":
+        gan_bounds["epochs"] = BANK_EPOCH_BOUNDS
     return RunConfig(
         dataset_name=dataset,
         dataset_path=Path(source.file).resolve(),
         target=source.target,
         positive_class="yes" if dataset == "bank_marketing" else 1,
-        gan_bounds=dict(DEFAULT_GAN_BOUNDS),
+        gan_bounds=gan_bounds,
     )
 
 

@@ -37,6 +37,8 @@ from agentic_gan.orchestrator.decisions import read_decisions
 from agentic_gan.schemas import Status, Verdict
 from agentic_gan.tools.ctgan_sampling import recipe_for
 
+pytestmark = pytest.mark.usefixtures("short_bank_recipe")
+
 
 def raise_timeout(request):
     raise openai.APITimeoutError(request=httpx.Request("POST", "https://aiplatform.googleapis.com"))

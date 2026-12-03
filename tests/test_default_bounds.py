@@ -19,6 +19,13 @@ EXPECTED_BOUNDS = {
 }
 
 
+def _expected(dataset):
+    # Bank alone may train up to 3,000 epochs (#153).
+    if dataset == "bank_marketing":
+        return {**EXPECTED_BOUNDS, "epochs": (300, 3000)}
+    return EXPECTED_BOUNDS
+
+
 def test_default_gan_bounds_constant_matches_expected():
     assert DEFAULT_GAN_BOUNDS == EXPECTED_BOUNDS
 
@@ -28,13 +35,14 @@ def test_every_dataset_config_has_exactly_these_four_bounds():
     for name in DATASETS:
         bounds = config_for_dataset(name).gan_bounds
         assert set(bounds) == set(EXPECTED_BOUNDS)
-        assert bounds == EXPECTED_BOUNDS
+        assert bounds == _expected(name)
 
 
 def test_two_configs_do_not_share_the_same_dict_object():
     first = config_for_dataset("bank_marketing")
     second = config_for_dataset("polish")
-    assert first.gan_bounds == second.gan_bounds
+    assert first.gan_bounds == _expected("bank_marketing")
+    assert second.gan_bounds == _expected("polish")
     assert first.gan_bounds is not second.gan_bounds
     assert first.gan_bounds is not DEFAULT_GAN_BOUNDS
     first.gan_bounds["epochs"] = (1, 2)
@@ -46,7 +54,7 @@ def test_yaml_round_trip_keeps_gan_bounds_and_rule_hash(tmp_path):
     # to_yaml / from_yaml: tuples become lists in JSON/YAML; RunConfig and _rule_hash must agree.
     config = config_for_dataset("bank_marketing")
     restored = RunConfig.from_yaml(config.to_yaml())
-    assert restored.gan_bounds == config.gan_bounds == EXPECTED_BOUNDS
+    assert restored.gan_bounds == config.gan_bounds == _expected("bank_marketing")
     assert _rule_hash(restored) == _rule_hash(config)
     # Same pattern as test_rule_hash_survives_the_config_yaml_round_trip via create_run.
     run = create_run(config, run_id="bounds-hash", runs_dir=tmp_path / "runs")
@@ -62,14 +70,14 @@ def test_attempt_1_settings_lie_inside_the_bounds():
     for dataset in DATASETS:
         recipe = asdict(recipe_for(dataset))
         for name in EXPECTED_BOUNDS:
-            low, high = EXPECTED_BOUNDS[name]
+            low, high = _expected(dataset)[name]
             assert low <= recipe[name] <= high, f"{dataset}.{name}"
     assert CTGAN_DEFAULTS["epochs"] == 300
     assert CTGAN_DEFAULTS["batch_size"] == 500
     assert CTGAN_DEFAULTS["pac"] == 10
     assert CTGAN_DEFAULTS["discriminator_steps"] == 1
     bank = asdict(recipe_for("bank_marketing"))
-    assert bank["epochs"] == 300
+    assert bank["epochs"] == 3000
     assert bank["batch_size"] == 500
     assert bank["pac"] == 5
     assert bank["discriminator_steps"] == 3

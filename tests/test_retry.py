@@ -55,6 +55,9 @@ from agentic_gan.utils.datasets import DATASETS
 pytest_plugins = ["test_selection"]
 
 
+pytestmark = pytest.mark.usefixtures("short_bank_recipe")
+
+
 def _config(tmp_path, **overrides):
     source = tmp_path / "source.csv"
     source.write_text("age,y\n1,1\n")
@@ -923,7 +926,7 @@ def test_bank_default_bounds_failing_column_distance_job_goes_unconditional_and_
     tmp_path, gan
 ):
     config = config_for_dataset("bank_marketing")
-    assert config.gan_bounds == DEFAULT_GAN_BOUNDS
+    assert config.gan_bounds == {**DEFAULT_GAN_BOUNDS, "epochs": (300, 3000)}
     # Start attempt 1 as conditional with empty rake so row-1 of the ladder must move.
     previous = {
         **BANK_V2,

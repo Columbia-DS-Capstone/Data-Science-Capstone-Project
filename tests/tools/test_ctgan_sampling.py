@@ -105,17 +105,23 @@ def shares(frame, column):
     return frame[column].value_counts(normalize=True)
 
 
-def test_recipe_for_bank_is_the_v2_recipe():
+def test_recipe_for_bank_is_v2_trained_on_positive_rows_for_3000_epochs():
     recipe = recipe_for("bank_marketing")
     assert recipe == GeneratorRecipe(
-        epochs=300,
+        epochs=3000,
         batch_size=500,
         pac=5,
         discriminator_steps=3,
         sampling_mode="unconditional",
         rule_filter=True,
         rake_columns=["job", "month", "poutcome", "marital", "day_of_month"],
+        train_rows="positive",
     )
+
+
+def test_recipe_rejects_unknown_train_rows():
+    with pytest.raises(ValueError, match="train_rows"):
+        GeneratorRecipe(300, 500, 10, 1, "conditional", False, [], train_rows="negative")
 
 
 def test_recipe_for_default_is_the_v2_recipe():
