@@ -281,11 +281,15 @@ def _render(narrative, comparison, verdicts, counts, evidence):
         else "See the quality report and run state."
     )
     volume = evidence["volume_decision"]
-    volume_text = (
-        "The volume rule did not run."
-        if volume is None
-        else (f"The recorded fill level is {volume['level']:.6f}; see run state for its rationale.")
-    )
+    if volume is None:
+        volume_text = "The volume rule did not run."
+    elif "level" in volume:  # historical single-decision state
+        volume_text = f"Chosen fill {volume['level'] * 100:g}% because {volume['reason']}"
+    else:
+        volume_text = "\n\n".join(
+            f"Chosen fill {choice['fill_level'] * 100:g}% for {arm} because {choice['reason']}"
+            for arm, choice in volume.items()
+        )
     small = (
         "Small test positive counts are flagged below."
         if any(row["small_test"] for row in counts)
@@ -303,7 +307,8 @@ def _render(narrative, comparison, verdicts, counts, evidence):
                 "The accuracy baseline is the expected accuracy of independent random guesses "
                 "that use the split's positive rate as their chance of guessing positive.",
                 _table(
-                    comparison.replace({"metric": METRIC_LABELS}),
+                    comparison.replace({"metric": METRIC_LABELS,
+                                        "volume_choice": {"chosen": "**chosen**"}}),
                     [
                         "arm",
                         "reference",
@@ -319,6 +324,7 @@ def _render(narrative, comparison, verdicts, counts, evidence):
                         "diff_sd",
                         "boot_lo",
                         "boot_hi",
+                        "volume_choice",
                     ],
                 ),
                 _table(verdict_table.replace({"metric": METRIC_LABELS}), verdict_columns),
@@ -370,6 +376,43 @@ def _render(narrative, comparison, verdicts, counts, evidence):
     )
 
 
+COMPACT_METRICS = ("pr_auc", "roc_auc", "f1", "accuracy")
+MIN_SEGMENT_POSITIVES = 30
+
+
+def _compact_context(comparison, segments, evidence, records):
+    """Model input only; the full tables stay on disk and number verification reads them."""
+    selected = {(ARM_NAMES[r.arm], r.fill_level or 0.0) for r in records if r.selected}
+    keep = comparison.apply(lambda r: (r.arm, r.fill_level) in selected, axis=1)
+    table = comparison[keep & comparison.metric.isin(COMPACT_METRICS)]
+    picked = comparison.loc[comparison.volume_choice.eq("chosen"), ["arm", "fill_level"]]
+    chosen = set(map(tuple, picked.values))
+    if not segments.empty:
+        arms = segments.arm.eq("cleaned") | segments.apply(
+            lambda r: (r.arm, r.fill_level) in chosen, axis=1
+        )
+        segments = segments[arms & segments.positives.ge(MIN_SEGMENT_POSITIVES)]
+    quality = evidence["quality"]
+    if quality:
+        quality = {
+            **{k: v for k, v in quality.items() if k != "levels"},
+            "failed_checks": {
+                str(level["fill_level"]): [c["name"] for c in level["checks"] if not c["passed"]]
+                for level in quality["levels"]
+            },
+        }
+    exclusions = evidence["selection_exclusions"]
+    return {
+        "comparisons": json.loads(table.to_json(orient="records")),
+        "segments": json.loads(segments.to_json(orient="records")),
+        "evidence": {
+            **evidence,
+            "quality": quality,
+            "selection_exclusions": len(exclusions),
+        },
+    }
+
+
 def run_evaluation(request: EvaluationInput, run: RunDir, *, client=None) -> EvaluationOutput:
     """Evaluate artifacts and publish only a number-verified narrative."""
     state = RunState.load(run.root / request.state_path)
@@ -397,10 +440,18 @@ def run_evaluation(request: EvaluationInput, run: RunDir, *, client=None) -> Eva
         comparison, verdicts = _comparisons(metrics)
     segments, counts, positive_rates = _segments_and_counts(request, run, state)
     comparison = _with_random_baselines(comparison, positive_rates)
+    volume = state.model_dump(mode="json")["volume_decision"]
+    comparison["volume_choice"] = ""
+    if isinstance(volume, dict) and "level" not in volume:
+        for arm, decision in volume.items():
+            level = decision["fill_level"]
+            chosen_arm = arm if level > 0 else "cleaned"
+            selected = comparison.arm.eq(chosen_arm) & comparison.fill_level.eq(level)
+            comparison.loc[selected, "volume_choice"] = "chosen"
     evidence = {
         "gan_available": state.gan_available,
         "gan_unavailable_reason": state.gan_unavailable_reason,
-        "volume_decision": state.volume_decision.model_dump() if state.volume_decision else None,
+        "volume_decision": volume,
         "quality": request.quality.model_dump(mode="json") if request.quality else None,
         "test_counts": counts,
         "segment_analysis_available": not segments.empty,
@@ -418,6 +469,7 @@ def run_evaluation(request: EvaluationInput, run: RunDir, *, client=None) -> Eva
         "rules": {
             "min_seeds": evaluation_tools.MIN_SEEDS,
             "n_boot": evaluation_tools.N_BOOT,
+            "bootstrap_confidence_level": 1 - evaluation_tools.BOOTSTRAP_ALPHA,
             "small_test_positives": SMALL_TEST_POSITIVES,
         },
         "audit_paths": {
@@ -482,11 +534,7 @@ def run_evaluation(request: EvaluationInput, run: RunDir, *, client=None) -> Eva
 
     locked = rules_hash()
     context = json.dumps(
-        {
-            "comparisons": json.loads(comparison.to_json(orient="records")),
-            "segments": json.loads(segments.to_json(orient="records")),
-            "evidence": evidence,
-        },
+        _compact_context(comparison, segments, evidence, request.training.records),
         allow_nan=False,
     )
     answer = run_llm_step(

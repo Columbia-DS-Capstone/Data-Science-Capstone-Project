@@ -138,6 +138,9 @@ def test_all_combinations_predictions_and_manifest(experiment, monkeypatch):
     assert metrics.columns[-6:].tolist() == list(training.METRICS)
     assert set(metrics.arm) == {"original", "cleaned", "smotenc", "ctgan"}
     assert len(metrics) == 2 * len(result.records)
+    progress = json.loads((run.subdir("models") / "progress.json").read_text())
+    assert progress["completed"] == progress["total"] == len(result.records)
+    assert progress["status"] == "completed" and progress["failed"] == progress["skipped"] == 0
     for record in result.records:
         assert record.status is Status.SUCCESS, record.reason
         artifact = joblib.load(record.model_path)
@@ -330,6 +333,10 @@ def test_failed_fit_is_returned_and_other_models_continue(tmp_path, monkeypatch)
     result = training.run_training(request, run)
     assert result.status is Status.FAILED
     assert "model fits failed" in result.reason
+    progress = json.loads((run.subdir("models") / "progress.json").read_text())
+    assert progress["status"] == "failed"
+    assert progress["failed"] == sum(r.status is Status.FAILED for r in result.records)
+    assert progress["completed"] == progress["total"] == len(result.records)
     for record in result.records:
         assert record.status is (Status.FAILED if record.model == "Broken" else Status.SUCCESS)
         if record.model == "Broken":
@@ -350,6 +357,16 @@ def test_repeated_cv_is_fold_local_and_excludes_test(experiment, monkeypatch):
         return original(train, *args, **kwargs)
 
     monkeypatch.setattr(training, "smotenc_rows", capture)
+    cv = training._repeated_cv
+
+    def capture_cv(*args, **kwargs):
+        progress = json.loads((run.subdir("models") / "progress.json").read_text())
+        assert progress["status"] == "running"
+        assert progress["completed"] is None and progress["total"] is None
+        assert "cross-validation" in progress["detail"]
+        return cv(*args, **kwargs)
+
+    monkeypatch.setattr(training, "_repeated_cv", capture_cv)
     result = training.run_training(request, run)
     assert result.status is Status.SUCCESS
     cv = pd.read_csv(result.cv_metrics_path)
@@ -365,6 +382,28 @@ def test_repeated_cv_is_fold_local_and_excludes_test(experiment, monkeypatch):
     counts = predicted.groupby(["arm", "fill_level", "model", "seed", "source_row"]).size()
     assert counts.eq(2).all()
     assert calls == [len(raw["train"])] + [len(combined) // 2] * 4
+
+
+def test_live_training_progress_identifies_each_model_job(experiment, monkeypatch):
+    request, run, *_ = experiment
+    original = training._fit_record
+    observed = []
+
+    def capture(*args, **kwargs):
+        arm, level, _, _, _, name, _, seed = args[:8]
+        progress = json.loads((run.subdir("models") / "progress.json").read_text())
+        assert progress["completed"] == len(observed)
+        assert progress["status"] == "running"
+        assert progress["model"] == name and progress["seed"] == seed
+        assert progress["arm"] == training.ARM_LABELS[arm]
+        assert progress["fill_level"] == level
+        observed.append(progress)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(training, "_fit_record", capture)
+    result = training.run_training(request, run)
+    assert result.status is Status.SUCCESS and len(observed) == len(result.records)
+    assert all(row["total"] == len(result.records) for row in observed)
 
 
 def test_cv_gan_factory_receives_only_fold_training_rows(experiment):

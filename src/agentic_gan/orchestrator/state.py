@@ -13,7 +13,15 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from agentic_gan.schemas import STAGE_ORDER, RunId, Schema, Stage, Status, VolumeDecision
+from agentic_gan.schemas import (
+    STAGE_ORDER,
+    ArmVolumeDecision,
+    RunId,
+    Schema,
+    Stage,
+    Status,
+    VolumeDecision,
+)
 from agentic_gan.utils.files import write_text_atomic
 
 STATE_FILE = "state.json"
@@ -75,7 +83,8 @@ class RunState(Schema):
     gan_available: bool | None = None
     gan_unavailable_reason: str | None = None
     # None until the volume rule has run. level 0.0 means real data only.
-    volume_decision: VolumeDecision | None = None
+    # Accept the older single decision when opening historical runs.
+    volume_decision: dict[str, ArmVolumeDecision] | VolumeDecision | None = None
 
     @classmethod
     def new(cls, run_id: str) -> Self:
@@ -87,6 +96,10 @@ class RunState(Schema):
             raise ValueError("stages must hold every stage exactly once")
         if (self.gan_available is False) != bool(self.gan_unavailable_reason):
             raise ValueError("gan_unavailable_reason is required when, and only when, gan is off")
+        if isinstance(self.volume_decision, dict) and any(
+            arm != decision.arm for arm, decision in self.volume_decision.items()
+        ):
+            raise ValueError("volume decision keys must match their arms")
         return self
 
     # -- reading
@@ -125,7 +138,9 @@ class RunState(Schema):
     def with_gan(self, available: bool, reason: str | None = None) -> Self:
         return self.updated(gan_available=available, gan_unavailable_reason=reason)
 
-    def with_volume_decision(self, decision: VolumeDecision) -> Self:
+    def with_volume_decision(
+        self, decision: dict[str, ArmVolumeDecision] | VolumeDecision
+    ) -> Self:
         return self.updated(volume_decision=decision)
 
     def _check_order(self, stage: Stage) -> None:

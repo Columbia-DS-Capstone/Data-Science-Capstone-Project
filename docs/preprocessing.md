@@ -50,12 +50,14 @@ output = run_preprocessing("bank_marketing")
 
 The `Preprocessor`, `profile_dataframe`, and `write_treatment_log` functions remain available to agent code for explicit use. IEEE-CIS outputs are only produced when the two local source CSVs are present.
 
-## LLM agent (#74)
+## Rule-based agent (#74)
 
 `agents.preprocessing.preprocess(request, run, client=...)` consumes a
 `PreprocessInput` and returns `PreprocessOutput`. `PreprocessingAgent(client=...)`
 provides the callable interface for the orchestrator's agent mapping. Existing CLI
-preprocessing remains deterministic.
+preprocessing remains deterministic. The agent makes no model calls: each column has exactly one
+permitted treatment, which the fixed rule selects and logs (`column_treatment`, treatment log).
+The `client` argument is kept only for interface compatibility.
 
 The agent profiles training rows only (types, missing counts, placeholder counts,
 duplicates and numeric skew). It requests a typed treatment and one-line reason for

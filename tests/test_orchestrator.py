@@ -66,6 +66,51 @@ def test_dataset_configs_cover_all_four_sources():
     assert {config_for_dataset(name).target for name in DATASETS} == {"y", "bankrupt", "isFraud"}
 
 
+@pytest.mark.parametrize("levels", [[0.10], [0.01, 0.025, 0.05, 0.10, 0.25]])
+def test_volume_decisions_persist_without_changing_training_outputs(tmp_path, monkeypatch, levels):
+    from agentic_gan.tools.volume import VolumeDecision
+
+    cfg = config(tmp_path).updated(fill_levels=levels)
+    agents = default_agents()
+    observed = []
+
+    def training(request, run):
+        output = StubAgent(Stage.TRAINING)(request, run)
+        path = run.subdir("models") / "metrics.csv"
+        path.write_text("seed\n42\n")
+        output = output.updated(metrics_path=path)
+        observed.append(output)
+        return output
+
+    def choose(folder, metrics, *, seed):
+        assert seed == 42 and list(metrics.seed) == [42]
+        assert folder.name == "models"
+        return {
+            "ctgan": VolumeDecision("ctgan", levels[0], .02, .01, .03, "positive lift", [
+                {"fill_level": levels[0], "lift": .02, "lo": .01, "hi": .03}
+            ]),
+            "smotenc": VolumeDecision("smotenc", 0, 0, 0, 0, "no reliable gain", []),
+        }
+
+    def evaluate(request, run):
+        assert request.training == observed[0]
+        return StubAgent(Stage.EVALUATION)(request, run)
+
+    agents[Stage.TRAINING] = training
+    agents[Stage.EVALUATION] = evaluate
+    monkeypatch.setattr(graph_module, "decisions_from_models", choose)
+    state, run = run_pipeline(cfg, agents=agents, runs_dir=tmp_path / "runs", llm=FakeLLM([]))
+    assert state.is_complete and not state.failed_stage
+    assert run.load_state() == state
+    assert state.volume_decision["ctgan"].fill_level == levels[0]
+    assert state.volume_decision["smotenc"].fill_level == 0
+    decisions = read_decisions(run)
+    rows = decisions[decisions.rule.eq("volume_decision")]
+    assert {row["arm"] for row in rows.outcome} == {"ctgan", "smotenc"}
+    assert all(row["split"] == "validation" for row in rows.inputs)
+    assert run.load_manifest().verify(run) == []
+
+
 def test_default_graph_uses_real_split_and_writes_failure_summary(tmp_path):
     state, run = run_pipeline(config(tmp_path), runs_dir=tmp_path / "runs")
     assert state.failed_stage is Stage.SPLIT
@@ -333,6 +378,45 @@ def _patch_ctgan(monkeypatch):
         "agentic_gan.agents.model_selection.sample_for_fill", fake_sample_for_fill
     )
     return tool
+
+
+def test_default_ctgan_fallback_reaches_quality_and_training_offline(tmp_path, monkeypatch):
+    from agentic_gan.agents import model_selection
+    from agentic_gan.agents.model_selection import run_model_selection
+    from agentic_gan.tools.selection import DEFAULT_WIDE_TEMPORAL
+
+    _patch_ctgan(monkeypatch)
+    monkeypatch.setattr(model_selection, "TIMEGAN_ENABLED", False)
+    cfg = config(tmp_path).updated(dataset_name="default", positive_class=1)
+    agents = default_agents()
+
+    def preprocessing(request, run):
+        output = StubAgent(Stage.PREPROCESSING)(request, run)
+        frame = pd.DataFrame({column: range(2000) for column in DEFAULT_WIDE_TEMPORAL})
+        frame["SEX"] = frame["EDUCATION"] = frame["MARRIAGE"] = 1
+        frame["y"] = [1] * 600 + [0] * 1400
+        path = run.subdir("data") / "default_cleaned.csv"
+        frame.to_csv(path, index=False)
+        return output.updated(
+            baseline=output.baseline.updated(train_path=path),
+            transformer_fit_rows=2000, baseline_train_positives=600,
+            baseline_train_negatives=1400,
+        )
+
+    agents[Stage.PREPROCESSING] = preprocessing
+    agents[Stage.MODEL_SELECTION] = lambda request, run: run_model_selection(
+        request, run, client=FakeLLM([{
+            "generator": "timegan", "explanation": "The monthly block is a sequence."
+        }])
+    )
+    state, run = run_pipeline(cfg, agents=agents, runs_dir=tmp_path / "runs", llm=FakeLLM([]))
+    assert all(state.status(stage) is Status.SUCCESS for stage in Stage)
+    assert state.gan_available is True
+    decisions = read_decisions(run)
+    assert "DISABLED" in decisions[decisions.rule.eq("timegan_skipped")].outcome.tolist()
+    assert "ACCEPT" in decisions.outcome.tolist()
+    assert list(run.subdir("models").glob("gan_*.txt"))
+    assert run.load_manifest().verify(run) == []
 
 
 def test_attempt_3_trains_and_quality_runs_again_without_state_error(tmp_path, monkeypatch):

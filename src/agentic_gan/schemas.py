@@ -132,10 +132,10 @@ class RunConfig(Schema):
     # One model seed by default (issue 138): arm comparisons take their uncertainty from a paired
     # bootstrap over the evaluation rows. List more seeds for a multi-seed run.
     seeds: list[int] = Field(default_factory=lambda: [42], min_length=1)
-    # One fill level by default. In results/cross_dataset.csv (4 datasets, SMOTENC and CTGAN)
-    # 10% was the best of 10, 25 and 50% for 7 of 8 dataset and arm pairs, and the loss against
-    # the cleaned baseline grew with every step up. List several levels to sweep them.
-    fill_levels: list[FillLevel] = Field(default_factory=lambda: [0.10], min_length=1)
+    # Include smaller fills; validation alone chooses a level or no synthetic rows.
+    fill_levels: list[FillLevel] = Field(
+        default_factory=lambda: [0.01, 0.025, 0.05, 0.10, 0.25], min_length=1
+    )
     synthetic_weight: float = Field(1.0, gt=0, le=1.0)
     quality_gate: QualityThresholds = Field(default_factory=QualityThresholds)
     sanity_rules: list[str] = Field(default_factory=list)
@@ -592,6 +592,18 @@ class VolumeDecision(Schema):
 
     level: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1)
+
+
+class ArmVolumeDecision(Schema):
+    """Validation-only decision and bootstrap evidence for one generator arm."""
+
+    arm: Literal["ctgan", "smotenc"]
+    fill_level: float = Field(ge=0, le=1)
+    lift: float
+    lo: float
+    hi: float
+    reason: str = Field(min_length=1)
+    evidence: list[dict[str, float]]
 
 
 # What each stage takes and returns, for checking the handoffs.

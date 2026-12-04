@@ -25,10 +25,13 @@ def df():
 @pytest.fixture(scope="module")
 def trained(df, tmp_path_factory):
     log = tmp_path_factory.mktemp("logs") / "loss.csv"
+    progress = []
     model = _ctgan().train_ctgan(
-        df, "y", epochs=3, batch_size=50, pac=5, log_path=log
+        df, "y", epochs=3, batch_size=50, pac=5, log_path=log,
+        progress_callback=lambda completed, total: progress.append((completed, total)),
     )
     assert log.exists()
+    assert progress[0] == (0, 3) and progress[-1] == (3, 3)
     return model
 
 

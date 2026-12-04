@@ -5,6 +5,7 @@ The first CTGAN attempt after TimeGAN trains the Default recipe; the retry ladde
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -439,3 +440,41 @@ def test_short_timegan_sample_falls_back_to_ctgan(tmp_path, stubs):
     assert len(timegan.samples) == 1
     assert len(ctgan.trains) == 1
     assert _logged(run, "backup_failed").outcome == "FALLBACK_CTGAN"
+
+
+def test_timegan_publishes_training_and_sampling_progress(tmp_path, stubs, monkeypatch):
+    from agentic_gan.agents import model_selection
+
+    snapshots = []
+    original_save = model_selection.save_progress
+
+    def save(path, progress):
+        snapshots.append(json.loads(json.dumps(progress)))
+        original_save(path, progress)
+
+    monkeypatch.setattr(model_selection, "save_progress", save)
+    timegan, _ = stubs
+
+    def train(*args, **kwargs):
+        kwargs["progress_callback"](TIMEGAN_DEFAULTS["epochs"], 3 * TIMEGAN_DEFAULTS["epochs"])
+        return timegan.train(*args, **kwargs)
+
+    def sample(model, n, **kwargs):
+        kwargs["progress_callback"](n // 2, n)
+        return timegan.sample(model, n, **kwargs)
+
+    monkeypatch.setattr("agentic_gan.tools.timegan.train_timegan", train)
+    monkeypatch.setattr("agentic_gan.tools.timegan.sample_timegan", sample)
+    request, run = _request(tmp_path, _config(tmp_path), _default_frame())
+    output = run_model_selection(request, run)
+    assert output.status is Status.SUCCESS
+    assert snapshots[0]["generator"] == "timegan"
+    assert snapshots[0]["training"]["total"] == 3 * TIMEGAN_DEFAULTS["epochs"]
+    assert snapshots[0]["training"]["completed"] == 0
+    assert snapshots[0]["sampling"]["status"] == "pending"
+    assert any(p["training"].get("detail") == "Supervised phase (2/3)" for p in snapshots)
+    assert any(0 < p["sampling"]["completed"] < p["sampling"]["total"] for p in snapshots)
+    final = json.loads((run.subdir("synthetic") / "progress.json").read_text())
+    assert final["training"]["status"] == "completed"
+    assert final["sampling"]["status"] == "completed"
+    assert final["sampling"]["completed"] == final["sampling"]["total"]

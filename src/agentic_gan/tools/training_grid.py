@@ -61,7 +61,7 @@ def build_request(
         dataset_name=dataset,
         dataset_path=source,
         target=config.target,
-        positive_class="yes" if dataset == "bank_marketing" else 1,
+        positive_class=config.positive_class,
         seeds=seeds,
         fill_levels=list(fill_levels),
         synthetic_weight=synthetic_weight,

@@ -31,6 +31,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder
 
 from agentic_gan.tools.quality_fidelity import Rule
+from agentic_gan.utils.progress import ProgressCallback, report_progress
 
 SAMPLING_MODES = ("conditional", "unconditional")
 POOL_ROWS = 60_000
@@ -304,6 +305,7 @@ def sample_for_fill(
     boundary_low: float = 0.10,
     boundary_high: float = 0.60,
     seed: int,
+    progress_callback: ProgressCallback | None = None,
 ) -> pd.DataFrame:
     """Return ``max(counts)`` synthetic minority rows; each fill level takes the first n of them.
 
@@ -345,9 +347,12 @@ def sample_for_fill(
     }
     if unconditional:
         options["max_rounds"] = UNCONDITIONAL_MAX_ROUNDS
+    if progress_callback is not None:
+        options["progress_callback"] = progress_callback
     pool = ctgan_tool.sample_synthetic(model, pool_n, **options)
     if len(pool) < wanted:
         raise ValueError(f"sampled {len(pool)} usable rows, fewer than the {wanted} wanted")
+    report_progress(progress_callback, None, None)  # selecting/raking has no row counter
     pool = select_rows(
         pool,
         mode=selection_mode,

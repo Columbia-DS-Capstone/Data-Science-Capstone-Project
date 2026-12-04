@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from agentic_gan.tools.evaluation import load_selected_scores, paired_bootstrap
+from agentic_gan.tools.evaluation import N_BOOT, load_selected_scores, paired_bootstrap
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,34 @@ def decisions_from_run(
             pick_fill(
                 base["y_true"].to_numpy(), scores, arm=arm, n_boot=n_boot, seed=bootstrap_seed
             )
+        )
+    return decisions
+
+
+def decisions_from_models(models_dir, metrics, *, seed, n_boot=N_BOOT):
+    """Load validation files only, rejecting missing, duplicate or misaligned source IDs."""
+    base = load_selected_scores(
+        models_dir, metrics, arm="cleaned", fill_level=0.0, seed=seed, split="validation"
+    )
+    if base.source_row.isna().any() or base.source_row.duplicated().any():
+        raise ValueError("validation source rows must be unique and observed")
+    decisions = {}
+    selected = metrics.selected.astype(str).str.lower().eq("true")
+    for arm in ("ctgan", "smotenc"):
+        levels = metrics.loc[
+            selected & metrics.arm.eq(arm) & metrics.seed.eq(seed)
+            & metrics.split.eq("validation") & metrics.status.eq("SUCCESS"), "fill_level"
+        ].unique()
+        scores = {0.0: base.probability.to_numpy()}
+        for level in sorted(levels):
+            other = load_selected_scores(
+                models_dir, metrics, arm=arm, fill_level=level, seed=seed, split="validation"
+            )
+            if not other[["source_row", "y_true"]].equals(base[["source_row", "y_true"]]):
+                raise ValueError(f"{arm} fill {level:g} validation rows/labels differ from cleaned")
+            scores[float(level)] = other.probability.to_numpy()
+        decisions[arm] = pick_fill(
+            base.y_true.to_numpy(), scores, arm=arm, n_boot=n_boot, seed=seed
         )
     return decisions
 

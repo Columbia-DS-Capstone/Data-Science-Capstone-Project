@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from langsmith import get_current_run_tree, traceable, tracing_context
 from pydantic import BaseModel
 
 from agentic_gan.orchestrator.decisions import log_decision, log_progress
@@ -64,6 +65,12 @@ def _validate(answer, output_model, options):
     return result
 
 
+@traceable(
+    name="llm_step",
+    process_inputs=lambda inputs: {"agent": inputs["role"],
+                                   "response_schema": inputs["output_model"].__name__},
+    process_outputs=lambda output: {"response_schema": type(output).__name__},
+)
 def run_llm_step(
     role: str,
     system_prompt: str,
@@ -75,6 +82,9 @@ def run_llm_step(
     client=None,
 ) -> BaseModel:
     """Return a bounded Pydantic answer, or the logged deterministic fallback."""
+    span = get_current_run_tree()
+    if span is not None:
+        span.add_metadata({"agent": role, "run_id": run.run_id, "thread_id": run.run_id})
     fallback = _validate(options.fallback, output_model, options)
     inputs = {
         "system_prompt": system_prompt,
@@ -108,7 +118,9 @@ def run_llm_step(
                 tool=type(client).__name__ if client is not None else "VertexClient",
                 next_action="validate typed response",
             )
-            answer = (client or VertexClient()).complete(system_prompt, context, output_model)
+            with tracing_context(metadata={"agent": role, "run_id": run.run_id,
+                                           "thread_id": run.run_id, "attempt": attempt + 1}):
+                answer = (client or VertexClient()).complete(system_prompt, context, output_model)
             check_rules()
             result = _validate(answer, output_model, options)
             log_decision(
@@ -125,5 +137,10 @@ def run_llm_step(
         except Exception as exc:
             check_rules()
             last_error = exc
+            if span is not None:
+                span.add_metadata({"rejected_attempts": attempt + 1,
+                                   "last_error_type": type(exc).__name__})
     log_decision(role, "llm_step", inputs, "LLM_FALLBACK", str(last_error), run=run)
+    if span is not None:
+        span.add_metadata({"outcome": "LLM_FALLBACK"})
     return fallback

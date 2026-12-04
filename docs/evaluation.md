@@ -122,6 +122,14 @@ to clean the retained training rows with the same fitted encoder.
 
 ## Offline tests
 
+After pipeline training, the orchestrator uses `tools/volume.py::pick_fill` to choose volume
+separately for CTGAN and SMOTENC from validation predictions only. Its real-only reference is
+cleaned at fill zero. It chooses the greatest PR-AUC lift whose paired-bootstrap lower bound
+exceeds zero, breaking ties toward smaller fills; otherwise it recommends real-only data.
+`state.json`, `decisions.jsonl`, the report and dashboard retain the choice and candidate
+intervals. The chosen comparison rows are marked in `comparisons.csv` and highlighted in the
+report/dashboard. The test-set reporting rule remains separate and cannot change this choice.
+
 ```bash
 uv run pytest tests/test_evaluation_agent.py tests/tools/test_evaluation.py
 ```

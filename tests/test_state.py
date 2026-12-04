@@ -206,6 +206,17 @@ def test_volume_decision_is_stored():
     assert RunState.new(RUN_ID).with_volume_decision(decision).volume_decision == decision
 
 
+def test_per_arm_volume_decisions_round_trip_and_reject_mislabeled_arms(tmp_path):
+    decision = {"arm": "ctgan", "fill_level": 0.025, "lift": .02, "lo": .01,
+                "hi": .03, "reason": "positive lift", "evidence": []}
+    state = RunState.new(RUN_ID).with_volume_decision({"ctgan": decision})
+    path = tmp_path / "state.json"
+    state.save(path)
+    assert RunState.load(path) == state
+    with pytest.raises(ValidationError, match="keys must match"):
+        state.with_volume_decision({"smotenc": decision})
+
+
 def test_state_must_hold_every_stage():
     state = RunState.new(RUN_ID)
     partial = {s: v for s, v in state.stages.items() if s is not Stage.EVALUATION}

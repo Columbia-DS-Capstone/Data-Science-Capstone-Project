@@ -1,8 +1,14 @@
 import { AnimatePresence, animate, motion, useMotionValue } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ConfidenceIntervalChart } from "./ConfidenceIntervalChart";
 
 type StageState = { status: string | null; attempts: number; running: boolean; reason: string | null };
 type Decision = { agent: string; rule: string; outcome: unknown; rationale: string };
+type PhaseProgress = {
+  completed: number | null; total: number | null;
+  status: "pending" | "running" | "completed" | "failed"; detail?: string;
+};
+type GenerationProgress = { generator?: string; attempt: number; training: PhaseProgress; sampling: PhaseProgress };
 type RunView = {
   run_id: string;
   state: { stages: Record<string, StageState> };
@@ -12,13 +18,19 @@ type RunView = {
   decisions: Decision[];
   summaries: Record<string, { headline: string; facts: string[]; explain?: string; gates?: { name: string; outcome: string; meaning: string; detail: string }[] }>;
   evaluation: Evaluation | null;
+  generation_progress: GenerationProgress | null;
+  training_progress: PhaseProgress | null;
 };
-type Cell = { mean: number; lift: number; verdict: string };
+type Cell = { mean: number | null; lift: number | null; verdict: string };
 type Evaluation = {
   metrics: string[];
-  reference: number[];
+  reference: (number | null)[];
   reference_model: string;
-  rows: { arm: string; fill: number; model: string; cells: Cell[] }[];
+  rows: { arm: string; fill: number; model: string; cells: Cell[]; chosen: boolean }[];
+  volume_decisions: Record<string, {
+    fill_level: number; reason: string;
+    evidence: { fill_level: number; lift: number; lo: number; hi: number }[];
+  }>;
   findings: { arm: string; metric: string; verdict: string; text: string; n: number }[];
   sections: { title: string; paragraphs: string[] }[];
 };
@@ -43,7 +55,7 @@ const short = (o: unknown) => {
   const t = r3(typeof o === "string" ? o : JSON.stringify(o));
   return t.length > 140 ? t.slice(0, 140) + "…" : t;
 };
-const METRIC = (m: string) => ({ f1: "F1", pr_auc: "PR-AUC", precision: "Precision", recall: "Recall" })[m] ?? m;
+const METRIC = (m: string) => ({ f1: "F1", pr_auc: "PR-AUC", roc_auc: "AUROC", precision: "Precision", recall: "Recall" })[m] ?? m;
 const tone = (v: string) => (v.includes("gain") ? "gain" : v.includes("loss") ? "loss" : "flat");
 const sign = (n: number) => (n >= 0 ? "+" : "−") + Math.abs(n).toFixed(3);
 
@@ -59,6 +71,64 @@ function useJson<T>(url: string | null, every = 2000): T | null {
     return () => { alive = false; clearInterval(id); };
   }, [url, every]);
   return data;
+}
+
+function GenerationProgressView({ progress }: { progress: GenerationProgress }) {
+  const generator = progress.generator === "timegan" ? "TimeGAN" : "CTGAN";
+  return (
+    <section className="generationProgress" aria-label={`${generator} generation progress`}>
+      <h3>{generator} · attempt {progress.attempt}</h3>
+      {(["training", "sampling"] as const).map((phase) => {
+        const entry = progress[phase];
+        const completed = entry.completed ?? 0;
+        const total = entry.total ?? 0;
+        const known = total > 0 && entry.completed !== null;
+        const percent = known ? Math.min(100, Math.round(completed / total * 100)) : null;
+        const title = phase === "training" ? `${generator} training` : "Synthetic sample generation";
+        const statusText = { pending: "Waiting", running: "In progress", completed: "Complete", failed: "Failed" }[entry.status];
+        const text = entry.status === "pending" ? statusText
+          : known ? `${completed.toLocaleString()} / ${total.toLocaleString()} ${phase === "training" ? "epochs" : "valid rows"} · ${percent}% · ${statusText}`
+          : entry.status === "running" ? entry.detail ?? statusText : statusText;
+        return (
+          <div className={`generationPhase ${entry.status}`} key={phase}>
+            <div className="generationLabel">
+              <label htmlFor={`generation-${phase}`}>{title}</label><span>{text}</span>
+            </div>
+            <progress id={`generation-${phase}`} max={total || 1}
+              value={known ? completed : entry.status === "running" ? undefined : 0}
+              aria-valuetext={text} />
+            {entry.detail && known && <small>{entry.detail}</small>}
+            {phase === "training" && entry.status === "running" && entry.completed === 0 && (
+              <small>Preparing data and starting the first epoch…</small>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function TrainingProgressView({ progress }: { progress: PhaseProgress }) {
+  const completed = progress.completed ?? 0;
+  const total = progress.total ?? 0;
+  const known = progress.completed !== null && total > 0;
+  const percent = known ? Math.min(100, Math.round(completed / total * 100)) : null;
+  const state = { pending: "Waiting", running: "In progress", completed: "Complete", failed: "Failed" }[progress.status];
+  const text = known ? `${completed} / ${total} classifier runs · ${percent}% · ${state}` : state;
+  return (
+    <section className="generationProgress" aria-label="ML model training progress">
+      <h3>ML model training</h3>
+      <div className={`generationPhase ${progress.status}`}>
+        <div className="generationLabel">
+          <label htmlFor="ml-training">Classifier training</label><span>{text}</span>
+        </div>
+        <progress id="ml-training" max={total || 1}
+          value={known ? completed : progress.status === "running" ? undefined : 0}
+          aria-valuetext={text} />
+        <small>{progress.detail}</small>
+      </div>
+    </section>
+  );
 }
 
 function RunPicker({ runs, value, onChange }: { runs: string[]; value: string; onChange: (r: string) => void }) {
@@ -119,12 +189,39 @@ function ReportDropdown({ sections }: { sections: Evaluation["sections"] }) {
 }
 
 function EvaluationView({ e }: { e: Evaluation }) {
-  const armLabel = (a: string, f: number) => (a === "cleaned" ? "Cleaned" : `SMOTENC · ${f.toFixed(3)}`);
+  const armName = (a: string) => ({ cleaned: "Cleaned", smotenc: "SMOTENC", ctgan: "CTGAN" })[a] ?? label(a);
+  const armLabel = (a: string, f: number) => (a === "cleaned" ? armName(a) : `${armName(a)} · ${f.toFixed(3)}`);
   const phrase = (f: Evaluation["findings"][number]) =>
     f.verdict === "mixed" ? `mixed across fill levels (${f.text})`
       : f.n > 1 ? `${f.verdict} at all ${f.n} fill levels (${f.text})` : `${f.verdict} (${f.text})`;
   return (
     <>
+      {Object.entries(e.volume_decisions ?? {}).map(([arm, choice]) => (
+        <div className="finds" key={arm}>
+          <h4>{armName(arm)} volume decision · {(choice.fill_level * 100).toFixed(3)}%</h4>
+          <p className="explain">{choice.evidence.length === 0 ? r3(choice.reason)
+            : choice.fill_level === 0 ? "No synthetic fill reliably helped; use cleaned real-only training."
+            : `Selected ${(choice.fill_level * 100).toFixed(3)}% fill using validation PR-AUC.`}</p>
+          {choice.evidence.length > 0 && (
+            <>
+            <ConfidenceIntervalChart evidence={choice.evidence} chosenFill={choice.fill_level} />
+            <details className="ciDetails">
+              <summary>Exact values and decision details</summary>
+              <p className="explain">{r3(choice.reason)}</p>
+            <table className="ev">
+              <thead><tr><th>Fill</th><th>Validation PR-AUC lift</th><th>95% interval</th></tr></thead>
+              <tbody>{choice.evidence.map((item) => (
+                <tr key={item.fill_level} className={item.fill_level === choice.fill_level ? "chosen" : ""}>
+                  <td>{(item.fill_level * 100).toFixed(3)}%</td>
+                  <td>{sign(item.lift)}</td><td>{sign(item.lo)} to {sign(item.hi)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+            </details>
+            </>
+          )}
+        </div>
+      ))}
       <motion.div variants={rowV} className="evWrap">
         <table className="ev">
           <thead>
@@ -134,15 +231,15 @@ function EvaluationView({ e }: { e: Evaluation }) {
             <tr className="ref">
               <td>Original (reference)</td>
               <td className="model">{e.reference_model}</td>
-              {e.reference.map((v, i) => <td key={i}><span className="mean">{v.toFixed(3)}</span></td>)}
+              {e.reference.map((v, i) => <td key={i}><span className="mean">{v?.toFixed(3) ?? "—"}</span></td>)}
             </tr>
             {e.rows.map((r) => (
-              <tr key={r.arm + r.fill}>
-                <td>{armLabel(r.arm, r.fill)}</td>
+              <tr key={r.arm + r.fill} className={r.chosen ? "chosen" : ""}>
+                <td>{armLabel(r.arm, r.fill)}{r.chosen ? " · chosen on validation" : ""}</td>
                 <td className="model">{r.model}</td>
                 {r.cells.map((c, i) => (
                   <td key={i} className={tone(c.verdict)} title={c.verdict}>
-                    {sign(c.lift)}<span className="mean">{c.mean.toFixed(3)}</span>
+                    {c.lift === null ? "—" : sign(c.lift)}<span className="mean">{c.mean?.toFixed(3) ?? "—"}</span>
                   </td>
                 ))}
               </tr>
@@ -151,9 +248,9 @@ function EvaluationView({ e }: { e: Evaluation }) {
         </table>
         <p className="legend"><i className="gain" /> reliable gain <i className="loss" /> reliable loss <i className="flat" /> inconclusive · Classifier: picked per seed on validation, ×n = seeds that picked it</p>
       </motion.div>
-      {(["cleaned", "smotenc"] as const).map((arm) => (
+      {[...new Set(e.findings.map((f) => f.arm))].map((arm) => (
         <motion.div variants={rowV} className="finds" key={arm}>
-          <h4>{arm === "cleaned" ? "Cleaned vs Original" : "SMOTENC vs Original"}</h4>
+          <h4>{armName(arm)} vs Original</h4>
           {e.findings.filter((f) => f.arm === arm).map((f) => (
             <div className="find" key={f.metric}>
               <span>{METRIC(f.metric)}</span><b className={tone(f.verdict)}>{phrase(f)}</b>
@@ -416,6 +513,13 @@ export default function App() {
           {heroModel ? <>Powered by <b>{heroModel}</b></> : agentOf(stages[current]) ? "Rule-based step" : "Deterministic step"}
         </p>
       </section>
+
+      {run.generation_progress && (status("model_selection") === "RUNNING" || selected === "model_selection") && (
+        <GenerationProgressView progress={run.generation_progress} />
+      )}
+      {run.training_progress && (status("training") === "RUNNING" || selected === "training") && (
+        <TrainingProgressView progress={run.training_progress} />
+      )}
 
       <div className="flow" ref={flowRef}>
         <svg className="arcs">

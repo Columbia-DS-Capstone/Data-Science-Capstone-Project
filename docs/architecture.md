@@ -161,7 +161,7 @@ The code is in `src/agentic_gan/orchestrator/`: `create_run` makes the folder, `
 7. Lock the rules: log a hash of the rule set and thresholds when the run starts and check it at every stage, so that no agent can change a rule or a threshold (issue #78). `run_llm_step` already compares the hash around each LLM call (section 6.3).
 8. After the run, or after a failed stage, ask the LLM for the run narrative: a plain-language summary of the decision log (section 6.4).
 
-**Outputs.** `manifest.json`, `decisions.jsonl`, and the final `RunState` (`state.json`): status and attempts per stage, `gan_available` with its reason when false, and `volume_decision` (the fill level chosen by the volume rule, where 0.0 means real data only). The volume rule is issue #36. Until it exists, `volume_decision` stays unset. The run narrative is written to `report/` (section 6.4).
+**Outputs.** `manifest.json`, `decisions.jsonl`, and the final `RunState` (`state.json`): status and attempts per stage, `gan_available` with its reason when false, and `volume_decision` (the fill level chosen by the volume rule, where 0.0 means real data only). The validation-only volume rule records a decision and candidate bootstrap evidence per generator arm; historical runs can leave `volume_decision` unset. The run narrative is written to `report/` (section 6.4).
 
 **Tools.** `validate_config` (building a `RunConfig` validates it), `validate_schema` and `split_data` (`orchestrator/split.py`), `write_manifest` (`Manifest.register` and `Manifest.save`), `log_decision`, the rule-hash check, the narrative step (`run_llm_step`), plus the sub-agents themselves.
 
@@ -213,23 +213,23 @@ flowchart LR
 ![The volume loop](volume_loop_diagram.png)
 
 1. Profile the training data and set the real-only baseline (Pre-processing Agent). The `baseline` arm is fill level 0.
-2. Choose the volumes and generate. The volumes are the fill levels in the config, set per dataset. The default is one level, 0.10: in the all-arms results (`results/cross_dataset.csv`) 10% was the best of 10, 25 and 50% for 7 of 8 dataset and arm pairs, and the loss against the cleaned baseline grew with each step up. List more levels to sweep them. The Model Selection Agent generates one set per level.
+2. Choose the volumes and generate. The volumes are the fill levels in the config, set per dataset. The default grid is 0.01, 0.025, 0.05, 0.10 and 0.25. Smaller fills check whether augmentation helps before choosing the real-only alternative. The Model Selection Agent generates one set per level.
 3. Quality check each set. A level that passes goes on. If no level passes, reject the batch, revise the generator and retry within the budget (`max_attempts`). If the budget is exhausted, use real data only and add 0 rows.
 4. Test the accepted volumes on real validation data. The Training Agent fits `gan`, and `smote` as the comparison, at every accepted level and for every seed.
-5. Ask whether the gain is reliable. If it is, select the smallest volume near the best score. If not, use real data only and add 0 rows.
+5. Ask whether the validation gain is reliable. Choose the greatest reliable lift, breaking ties toward less fill; otherwise use real data only and add 0 rows.
 6. Record the choice as `volume_decision`, with the reason, and write it to the decision log.
 
-**The rule for step 5 (proposed, to be finalised in issue #36).**
+**The rule for step 5 (issue #36).**
 
 - Compare on validation PR-AUC, the selection metric the baseline runs use. Test data is not used.
-- The gain of a level is its mean validation PR-AUC over seeds minus that of `baseline`.
-- A gain is reliable if it is larger than the seed-to-seed spread (one standard deviation of `baseline` over seeds) and positive for most seeds.
-- Choose the smallest level whose mean is within one spread of the best reliable level. If no level is reliable, `volume_decision` is 0.0 with the reason "no reliable gain".
-- The seed spread measures training randomness, not the noise from a small validation set. For datasets with few validation positives (Credit Card Fraud has about 94 after dropping duplicates), also bootstrap the validation rows and require the gain to hold there.
+- The gain is validation PR-AUC minus that of `cleaned` at fill zero, using aligned predictions on the same real validation rows.
+- A candidate is eligible when the paired-bootstrap interval's lower bound exceeds zero. Pick the greatest eligible lift, breaking exact ties toward the smaller fill.
+- If none is eligible, record fill 0.0 and recommend cleaned real-only training. Each generator arm retains its own decision and candidate intervals.
+- The bootstrap measures evaluation-row sampling noise, not training or generator randomness. The default model seed is 42; with several configured seeds, the decision uses the lowest one.
 
-**Building blocks (issue #75).** `compare_arms` and `reliable_gain` in `tools/evaluation.py` (section 5.5) give the mean, the seed-to-seed spread and the paired lift for each fill level. `reliable_gain` is the reporting rule: the lift must exceed the spread of the paired difference on both validation and test. The proposal above measures the spread on `baseline` alone, and the volume choice must not read test data, so issue #36 should settle which spread it uses and take only the validation half.
+**Building blocks.** `paired_bootstrap` and `load_selected_scores` in `tools/evaluation.py` supply the validation intervals and aligned selected-model scores. `reliable_gain` remains a separate reporting rule involving both validation and test; it cannot influence volume selection.
 
-**Where it runs.** The orchestrator calls `choose_volume` (`tools/volume.py`, issue #36, if time permits) after training and before evaluation. Until that tool exists, `volume_decision` stays unset and the report says the volume rule did not run. Training evaluates every accepted level in one pass instead of adding volume step by step. That costs more compute but is simpler and reproducible, which is why the Credit Card Fraud grid is reduced (`docs/fraud_dataset_recommendation.md`).
+**Where it runs.** After training and before evaluation, the orchestrator calls `tools/volume.py` on the saved validation predictions, separately for CTGAN and SMOTENC. It chooses the largest lift whose paired-bootstrap lower bound exceeds zero (ties use less fill), or 0.0 when none qualifies. It persists each decision and its evidence in state and the decision log. Test scores are never loaded for this decision. The report highlights chosen rows and explains the choice; historical unset decisions remain supported. Training evaluates every accepted level in one pass instead of adding volume step by step. That costs more compute but is simpler and reproducible, which is why the Credit Card Fraud grid is reduced (`docs/fraud_dataset_recommendation.md`).
 
 ## 5. Sub-agents
 

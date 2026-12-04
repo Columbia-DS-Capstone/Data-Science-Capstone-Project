@@ -105,6 +105,25 @@ def shares(frame, column):
     return frame[column].value_counts(normalize=True)
 
 
+@pytest.mark.parametrize("rake", [[], ["job"]])
+def test_progress_reports_valid_pool_rows_without_changing_samples(rake):
+    source = bank_source()
+    real = reference(n=500)
+    seen = []
+    options = {"rake_columns": rake, "pool_rows": 300}
+    expected = draw(fitted(source), source.head(100), real, [20, 40], **options)
+    result = draw(
+        fitted(source), source.head(100), real, [20, 40],
+        progress_callback=lambda done, total: seen.append((done, total)), **options,
+    )
+    pd.testing.assert_frame_equal(result, expected)
+    finite = [(done, total) for done, total in seen if total is not None]
+    assert finite[0] == (0, 300 if rake else 40)
+    assert finite[-1][0] == finite[-1][1]
+    assert [done for done, _ in finite] == sorted(done for done, _ in finite)
+    assert seen[-1] == (None, None)  # selecting/raking has no measurable row counter
+
+
 def test_recipe_for_bank_is_the_v2_recipe():
     recipe = recipe_for("bank_marketing")
     assert recipe == GeneratorRecipe(

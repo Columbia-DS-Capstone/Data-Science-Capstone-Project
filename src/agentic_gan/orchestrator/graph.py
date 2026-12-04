@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
 
+import pandas as pd
 from langgraph.graph import END, START, StateGraph
 
 from agentic_gan.agents.evaluation import run_evaluation
@@ -33,6 +34,7 @@ from agentic_gan.schemas import (
     Verdict,
 )
 from agentic_gan.tools.quality_fidelity import RULES
+from agentic_gan.tools.volume import decisions_from_models
 from agentic_gan.utils.datasets import DATASETS, load_configs
 from agentic_gan.utils.files import sha256_file, write_text_atomic
 
@@ -76,7 +78,7 @@ def config_for_dataset(dataset: str) -> RunConfig:
         dataset_name=dataset,
         dataset_path=Path(source.file).resolve(),
         target=source.target,
-        positive_class="yes" if dataset == "bank_marketing" else 1,
+        positive_class=source.positive_class,
         gan_bounds=dict(DEFAULT_GAN_BOUNDS),
     )
 
@@ -181,6 +183,22 @@ def build_graph(agents=None, *, llm=None):
                 next_manifest = manifest.register(run, stage, result)
                 next_manifest.save(run)
                 manifest = next_manifest
+                if stage is Stage.TRAINING and result.metrics_path is not None:
+                    metrics_path = run.root / result.metrics_path
+                    seed = min(state["config"].seeds)
+                    decisions = decisions_from_models(
+                        metrics_path.parent, pd.read_csv(metrics_path), seed=seed
+                    )
+                    run_state = run_state.with_volume_decision(
+                        {arm: asdict(decision) for arm, decision in decisions.items()}
+                    )
+                    for arm, decision in decisions.items():
+                        log_decision(
+                            "orchestrator", "volume_decision",
+                            {"arm": arm, "seed": seed, "split": "validation",
+                             "reference": "cleaned", "metrics_path": str(result.metrics_path)},
+                            asdict(decision), decision.reason, run=run,
+                        )
                 run_state = run_state.finish(stage, Status.SUCCESS)
                 run_state.save(run.state_path)
                 log_decision(
@@ -426,7 +444,14 @@ def run_pipeline(config: RunConfig, *, runs_dir: Path = Path("runs"), agents=Non
             "selection_attempt": 0,
             "rule_hash": locked,
             "locked_config_yaml": config.to_yaml(),
-        }
+        },
+        config={
+            "run_name": f"{config.dataset_name}:{run.run_id}",
+            "tags": [config.dataset_name],
+            "metadata": {"run_id": run.run_id, "thread_id": run.run_id,
+                         "dataset": config.dataset_name, "split_seed": config.split_seed,
+                         "model_seeds": config.seeds},
+        },
     )
     failed = result["run_state"].failed_stage
     log_progress(

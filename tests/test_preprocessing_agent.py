@@ -33,14 +33,16 @@ def setup_run(tmp_path, name, train, hold):
     return PreprocessInput(config=config, split=split), run
 
 
-def test_invalid_choice_retries_then_falls_back_and_train_only_median(tmp_path):
+def test_rule_picks_train_only_median_without_model_call(tmp_path):
     train = pd.DataFrame({"x": [None, *range(1, 40)], "bankrupt": [0, 1] * 20})
     hold = pd.DataFrame({"x": [None, 1000000], "bankrupt": [0, 1]})
     request, run = setup_run(tmp_path, "polish", train, hold)
-    fake = FakeLLM([{"treatment": "delete_everything", "reason": "bad"}] * 2)
+    fake = FakeLLM([])
     result = preprocess(request, run, client=fake)
-    assert len(fake.calls) == 2
-    assert "LLM_FALLBACK" in read_decisions(run).outcome.tolist()
+    assert fake.calls == []
+    decisions = read_decisions(run)
+    assert "llm_step" not in decisions.rule.tolist()
+    assert decisions.query("rule == 'column_treatment'").outcome.tolist() == ["median"]
     assert pd.read_csv(result.baseline.val_path).x.iloc[0] == 20
     assert pd.isna(pd.read_csv(result.raw.val_path).x.iloc[0])
     profile = json.loads(result.profile_path.read_text())
@@ -56,8 +58,7 @@ def test_model_missing_serializes_and_deduplicates_train_only(tmp_path, name, ta
     )
     hold = pd.DataFrame({"x": [None, None], "z": [100, 100], target: [0, 0]})
     request, run = setup_run(tmp_path, name, train, hold)
-    fake = FakeLLM([{"treatment": "model_missing", "reason": "Frequent gaps need a flag"}])
-    result = preprocess(request, run, client=fake)
+    result = preprocess(request, run, client=FakeLLM([]))
     assert result.transformer_fit_rows == 4
     assert len(pd.read_csv(result.raw.train_path)) == 5
     cleaned = pd.read_csv(result.baseline.val_path)
@@ -80,8 +81,7 @@ def test_ieee_threshold_and_flags_cannot_be_overridden(tmp_path):
         }
     )
     request, run = setup_run(tmp_path, "ieee_cis", train, train)
-    fake = FakeLLM([{"treatment": "retain", "reason": "Override"}] * 20)
-    result = preprocess(request, run, client=fake)
+    result = preprocess(request, run, client=FakeLLM([]))
     cleaned = pd.read_csv(result.baseline.train_path)
     assert "x" not in cleaned
     assert "z" in cleaned
@@ -115,53 +115,16 @@ def test_bank_fixed_semantics_and_duration(tmp_path):
     assert "day_of_month" in baseline
 
 
-def test_llm_failure_and_extra_fields_use_default(tmp_path):
-    train = pd.DataFrame({"x": [None, 2, 3], "y": [0, 1, 0]})
-    request, run = setup_run(tmp_path, "default", train, train)
-    fake = FakeLLM(
-        [
-            RuntimeError("offline"),
-            {"treatment": "model_missing", "reason": "ok", "max_missing": 1.0},
-        ]
-    )
-    result = preprocess(request, run, client=fake)
-    assert result.status == Status.SUCCESS
-    assert "LLM_FALLBACK" in read_decisions(run).outcome.tolist()
-
-
-def test_retry_accepts_valid_choice_and_preserves_provenance(tmp_path):
+def test_rules_preserve_provenance(tmp_path):
     train = pd.DataFrame(
         {"source_row": [10, 20, 30], "x": [1.0, None, 3.0], "z": [1, 2, 3], "y": [0, 1, 0]}
     )
     request, run = setup_run(tmp_path, "default", train, train)
-    fake = FakeLLM(
-        [
-            {"treatment": "drop", "reason": "Fixed provenance"},
-            {"treatment": "mode", "reason": "Invalid tier"},
-            {"treatment": "model_missing", "reason": "Valid tier"},
-        ]
-    )
+    fake = FakeLLM([])
     result = preprocess(request, run, client=fake)
-    assert len(fake.calls) == 3
+    assert fake.calls == []
     assert pd.read_csv(result.raw.train_path).source_row.tolist() == [10, 20, 30]
     assert pd.read_csv(result.baseline.train_path).source_row.tolist() == [10, 20, 30]
     processor = pickle.loads(result.transformer_path.read_bytes())
     assert processor.models["x"][0] == ["z"]
     assert "source_row" not in processor.columns
-
-
-def test_changed_rules_are_rejected(tmp_path):
-    from agentic_gan.llm import RuleOverrideError
-
-    train = pd.DataFrame({"x": [1.0, None, 3.0], "y": [0, 1, 0]})
-    request, run = setup_run(tmp_path, "default", train, train)
-
-    class MutatingLLM:
-        def complete(self, *args):
-            changed = request.config.updated(excluded_features=["x"])
-            run.config_path.write_text(changed.to_yaml())
-            return {"treatment": "model_missing", "reason": "Changed rules"}
-
-    with pytest.raises(RuleOverrideError):
-        preprocess(request, run, client=MutatingLLM())
-    assert "RULE_OVERRIDE_REJECTED" in read_decisions(run).outcome.tolist()

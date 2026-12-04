@@ -173,6 +173,31 @@ def test_unavailable_gan_and_unset_volume_are_explicit(experiment):
     assert evidence["gan_unavailable_reason"] == "Quality gate did not pass"
 
 
+@pytest.mark.parametrize("level", [0.0, 0.25])
+def test_volume_choice_is_verified_and_highlighted_in_report(experiment, level):
+    request, run = experiment
+    run.load_state().with_volume_decision({"smotenc": {
+        "arm": "smotenc", "fill_level": level,
+        "lift": 0.0 if level == 0 else .02, "lo": 0.0, "hi": .03,
+        "reason": "No synthetic fill reliably helped; recommend the cleaned real-only arm."
+        if level == 0 else "Largest reliable validation PR-AUC lift.",
+        "evidence": [{"fill_level": .25, "lift": .02, "lo": 0.0, "hi": .03}],
+    }}).save(run.state_path)
+    result = evaluation.run_evaluation(request, run, client=FakeLLM([answer()]))
+    assert result.status is Status.SUCCESS and result.numbers_verified
+    report = result.report_path.read_text()
+    assert f"Chosen fill {level * 100:g}% for smotenc because" in report
+    if level == 0:
+        assert "recommend the cleaned real-only arm" in report
+    comparison = pd.read_csv(next(p for p in result.metrics_table_paths if p.stem == "comparisons"))
+    chosen = comparison[comparison.volume_choice.eq("chosen")]
+    assert not chosen.empty
+    assert set(chosen.arm) == {"cleaned" if level == 0 else "smotenc"}
+    assert set(chosen.fill_level) == {level}
+    verified = evaluation.evaluation_tools.verify_report_numbers(report, result.metrics_table_paths)
+    assert verified.verified
+
+
 def test_rule_mutation_is_rejected(experiment):
     request, run = experiment
 

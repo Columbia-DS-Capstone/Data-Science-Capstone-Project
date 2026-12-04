@@ -591,13 +591,14 @@ class TestTrainTimeGAN:
         parameters = list(inspect.signature(_timegan().train_timegan).parameters.values())
         assert [p.name for p in parameters] == [
             "train_df", "target_col", "static_columns", "step_columns",
-            "epochs", "batch_size", "hidden_dim", "seed", "device", "log_path",
+            "epochs", "batch_size", "hidden_dim", "seed", "device", "log_path", "progress_callback",
         ]
         assert all(p.kind is p.POSITIONAL_OR_KEYWORD for p in parameters[:4])
         assert all(p.kind is p.KEYWORD_ONLY for p in parameters[4:])
         assert parameters[4].default is inspect.Parameter.empty
         assert {p.name: p.default for p in parameters[5:]} == {
             "batch_size": 128, "hidden_dim": 48, "seed": 42, "device": "cpu", "log_path": None,
+            "progress_callback": None,
         }
 
     def test_returns_a_trained_model_with_the_five_networks(self, trained):
@@ -848,11 +849,13 @@ class TestSampleTimeGAN:
         parameters = list(inspect.signature(_timegan().sample_timegan).parameters.values())
         assert [p.name for p in parameters] == [
             "model", "n", "seed", "row_filter", "drop_duplicates_of", "max_rounds",
+            "progress_callback",
         ]
         assert all(p.kind is p.KEYWORD_ONLY for p in parameters[2:])
         assert parameters[2].default is inspect.Parameter.empty
         assert {p.name: p.default for p in parameters[3:]} == {
             "row_filter": None, "drop_duplicates_of": None, "max_rounds": 100,
+            "progress_callback": None,
         }
 
     def test_columns_and_order_equal_the_training_frame(self, model, toy_df):
@@ -1105,3 +1108,67 @@ class TestSmokeOnRealRows:
         assert list(out.columns) == [*real.columns, IS_SYNTHETIC]
         assert out[COLUMNS].dtypes.to_dict() == real.dtypes.to_dict()
         assert _violations(out) == {rule.name: 0.0 for rule in DEFAULT_RULES}
+
+
+def test_training_reports_all_three_phases(toy_df):
+    events = []
+    _train(toy_df, epochs=1, hidden_dim=24, progress_callback=lambda *values: events.append(values))
+    assert events == [(0, 3), (1, 3), (2, 3), (3, 3)]
+
+
+def test_sampling_progress_preserves_seeded_output(model):
+    events = []
+    expected = _sample(model, n=12, seed=42)
+    actual = _sample(model, n=12, seed=42, progress_callback=lambda *values: events.append(values))
+    pd.testing.assert_frame_equal(actual, expected)
+    assert events[0] == (0, 12)
+    assert events[-1] == (len(actual), 12)
+    assert all(a[0] <= b[0] for a, b in zip(events, events[1:], strict=False))
+
+
+def test_training_failure_does_not_report_completion(toy_df, monkeypatch):
+    events = []
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(_timegan(), "_joint_phase", fail)
+    with pytest.raises(RuntimeError, match="training failed"):
+        _train(toy_df, epochs=1, hidden_dim=24, progress_callback=lambda *v: events.append(v))
+    assert events == [(0, 3), (1, 3), (2, 3)]
+
+
+def test_broken_sampling_observer_does_not_change_output(model):
+    def broken(*args):
+        raise OSError("progress unavailable")
+
+    expected = _sample(model, n=12, seed=42)
+    actual = _sample(model, n=12, seed=42, progress_callback=broken)
+    pd.testing.assert_frame_equal(actual, expected)
+
+
+def test_timegan_terminal_training_logs(toy_df, monkeypatch, capsys):
+    monkeypatch.setenv("AGENTIC_GAN_PROGRESS", "1")
+    _train(toy_df.head(8), epochs=1, hidden_dim=24, batch_size=8)
+    logs = capsys.readouterr().err
+    assert "training start rows=8 device=cpu epochs_per_phase=1 total_epochs=3" in logs
+    for phase in ("autoencoder", "supervised", "joint"):
+        assert f"phase={phase} start epochs=1 steps_per_epoch=1" in logs
+        assert f"phase={phase} epoch=1" in logs
+    assert "Embedder Loss=" in logs
+    assert "Generator Loss=" in logs
+    assert "training complete elapsed_seconds=" in logs
+
+
+def test_timegan_terminal_sampling_logs(model, monkeypatch, capsys):
+    monkeypatch.setenv("AGENTIC_GAN_PROGRESS", "1")
+    _sample(model, n=12, row_filter=lambda frame: frame[TARGET].eq(-999), max_rounds=2)
+    logs = capsys.readouterr().err
+    assert "sampling start target_rows=12 max_rounds=2" in logs
+    assert "sampling round=1/2" in logs
+    assert "sampling round=2/2" in logs
+    assert "kept=0/12 progress=0.0%" in logs
+    assert "sampling shortfall kept=0/12" in logs
+    assert "sampling complete" not in logs
+    _sample(model, n=12)
+    assert "sampling complete kept=12/12" in capsys.readouterr().err

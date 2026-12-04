@@ -41,6 +41,7 @@ from agentic_gan.tools.selection import (
     temporal_facts,
 )
 from agentic_gan.utils.datasets import DATASETS
+from agentic_gan.utils.progress import save_progress
 from agentic_gan.utils.synthetic import IS_SYNTHETIC
 
 # One retry step. CTGAN's loss moves slowly, and a smaller bump is not a new attempt.
@@ -832,16 +833,39 @@ def _train_timegan(
         },
         "SET", "TimeGAN settings.", run=run,
     )
-    model = train_timegan(
-        train,
-        target,
-        static_columns,
-        step_columns,
-        log_path=loss_path,
-        seed=request.config.split_seed,
-        **TIMEGAN_DEFAULTS,
-    )
-    save_model(model, checkpoint)
+    epochs = TIMEGAN_DEFAULTS["epochs"]
+    progress = {
+        "generator": "timegan", "attempt": attempt,
+        "training": {"completed": 0, "total": 3 * epochs, "status": "running"},
+        "sampling": {"completed": 0, "total": max(counts), "status": "pending"},
+    }
+
+    def update(phase, **values):
+        progress[phase].update(values)
+        save_progress(folder / "progress.json", progress)
+
+    def training_progress(completed, total):
+        phase = min(completed // epochs, 2)
+        name = ("Autoencoder", "Supervised", "Joint")[phase]
+        update("training", completed=completed, total=total, detail=f"{name} phase ({phase + 1}/3)")
+
+    training_progress(0, 3 * epochs)
+    try:
+        model = train_timegan(
+            train,
+            target,
+            static_columns,
+            step_columns,
+            log_path=loss_path,
+            seed=request.config.split_seed,
+            progress_callback=training_progress,
+            **TIMEGAN_DEFAULTS,
+        )
+        save_model(model, checkpoint)
+    except Exception:
+        update("training", status="failed")
+        raise
+    update("training", completed=3 * epochs, status="completed", detail="All three phases complete")
     rules = RULES.get(dataset, ())
 
     def keep_positive(frame: pd.DataFrame) -> pd.Series:
@@ -850,26 +874,37 @@ def _train_timegan(
             mask = mask & rule_row_filter(rules)(frame)
         return mask
 
-    pool = sample_timegan(
-        model,
-        max(counts),
-        seed=request.config.split_seed,
-        row_filter=keep_positive,
-        drop_duplicates_of=train,
+    update("sampling", status="running")
+    try:
+        pool = sample_timegan(
+            model,
+            max(counts),
+            seed=request.config.split_seed,
+            row_filter=keep_positive,
+            drop_duplicates_of=train,
+            progress_callback=lambda completed, total: update(
+                "sampling", completed=completed, total=total
+            ),
+        )
+        if IS_SYNTHETIC not in pool.columns:
+            pool = pool.copy()
+            pool[IS_SYNTHETIC] = 1
+        sets = []
+        for level, count in zip(request.config.fill_levels, counts, strict=True):
+            sample = pool.head(count)
+            if len(sample) != count:
+                raise ValueError(
+                    f"synthetic rows {len(sample)} do not match fill_rows {count} at {level}"
+                )
+            path = folder / f"fill_{_level_token(level)}_attempt_{attempt}.csv"
+            sample.to_csv(path, index=False)
+            sets.append(SyntheticSet(fill_level=level, rows=count, path=path.resolve()))
+    except Exception:
+        update("sampling", status="failed")
+        raise
+    update(
+        "sampling", completed=len(pool), status="completed", detail="Synthetic training files saved"
     )
-    if IS_SYNTHETIC not in pool.columns:
-        pool = pool.copy()
-        pool[IS_SYNTHETIC] = 1
-    sets = []
-    for level, count in zip(request.config.fill_levels, counts, strict=True):
-        sample = pool.head(count)
-        if len(sample) != count:
-            raise ValueError(
-                f"synthetic rows {len(sample)} do not match fill_rows {count} at {level}"
-            )
-        path = folder / f"fill_{_level_token(level)}_attempt_{attempt}.csv"
-        sample.to_csv(path, index=False)
-        sets.append(SyntheticSet(fill_level=level, rows=count, path=path.resolve()))
     return GeneratorOutput(
         status=Status.SUCCESS,
         generator="timegan",
@@ -1675,6 +1710,17 @@ def _train_ctgan(
         )
         return GeneratorOutput(status=Status.SKIPPED, reason=reason, rationale=reason)
     knobs.update(trainable)
+    progress = {
+        "generator": "ctgan", "attempt": attempt,
+        "training": {"completed": 0, "total": trainable["epochs"], "status": "running"},
+        "sampling": {"completed": 0, "total": None, "status": "pending"},
+    }
+
+    def update(phase, **values):
+        progress[phase].update(values)
+        save_progress(folder / "progress.json", progress)
+
+    update("training")
     log_decision(
         "model_selection", "hyperparameters",
         {"attempt": attempt, **knobs, "seed": request.config.split_seed, "generator": "ctgan"},
@@ -1686,49 +1732,68 @@ def _train_ctgan(
         tool="train_ctgan",
         next_action="save checkpoint and sample fill levels",
     )
-    model = train_ctgan(
-        train,
-        target,
-        discrete_columns=discrete,
-        log_path=loss_path,
-        seed=request.config.split_seed,
-        **trainable,
-    )
-    save_model(model, checkpoint)
+    try:
+        model = train_ctgan(
+            train,
+            target,
+            discrete_columns=discrete,
+            log_path=loss_path,
+            seed=request.config.split_seed,
+            progress_callback=lambda completed, total: update(
+                "training", completed=completed, total=total
+            ),
+            **trainable,
+        )
+        save_model(model, checkpoint)
+    except Exception:
+        update("training", status="failed")
+        raise
+    update("training", completed=trainable["epochs"], status="completed")
     positives = request.preprocess.baseline_train_positives
     negatives = request.preprocess.baseline_train_negatives
     counts = [fill_rows(level, positives, negatives) for level in request.config.fill_levels]
     log_progress("model_selection", f"sample fill rows={max(counts)}",
                  tool="sample_for_fill", next_action="write nested fill levels")
     # One draw covers every fill level; each level takes the first rows, so the sets are nested.
-    rows = sample_for_fill(
-        model,
-        train,
-        train[train[target].eq(positive)],
-        counts,
-        sampling_mode=knobs["sampling_mode"],
-        rule_filter=knobs["rule_filter"],
-        rake_columns=knobs["rake_columns"],
-        rules=RULES.get(dataset, ()),
-        selection_mode=knobs["selection_mode"],
-        pool_multiplier=knobs["pool_multiplier"],
-        boundary_low=knobs["boundary_low"],
-        boundary_high=knobs["boundary_high"],
-        seed=request.config.split_seed,
-    )
-    if IS_SYNTHETIC not in rows.columns:
-        rows = rows.copy()
-        rows[IS_SYNTHETIC] = 1
-    sets = []
-    for level, count in zip(request.config.fill_levels, counts, strict=True):
-        sample = rows.head(count)
-        if len(sample) != count:
-            raise ValueError(
-                f"synthetic rows {len(sample)} do not match fill_rows {count} at {level}"
-            )
-        path = folder / f"fill_{_level_token(level)}_attempt_{attempt}.csv"
-        sample.to_csv(path, index=False)
-        sets.append(SyntheticSet(fill_level=level, rows=count, path=path.resolve()))
+    update("sampling", status="running")
+    try:
+        rows = sample_for_fill(
+            model,
+            train,
+            train[train[target].eq(positive)],
+            counts,
+            sampling_mode=knobs["sampling_mode"],
+            rule_filter=knobs["rule_filter"],
+            rake_columns=knobs["rake_columns"],
+            rules=RULES.get(dataset, ()),
+            selection_mode=knobs["selection_mode"],
+            pool_multiplier=knobs["pool_multiplier"],
+            boundary_low=knobs["boundary_low"],
+            boundary_high=knobs["boundary_high"],
+            seed=request.config.split_seed,
+            progress_callback=lambda completed, total: update(
+                "sampling", completed=completed, total=total,
+                detail="Generating valid sample pool" if total else "Selecting and matching rows",
+            ),
+        )
+        if IS_SYNTHETIC not in rows.columns:
+            rows = rows.copy()
+            rows[IS_SYNTHETIC] = 1
+        sets = []
+        for level, count in zip(request.config.fill_levels, counts, strict=True):
+            sample = rows.head(count)
+            if len(sample) != count:
+                raise ValueError(
+                    f"synthetic rows {len(sample)} do not match fill_rows {count} at {level}"
+                )
+            path = folder / f"fill_{_level_token(level)}_attempt_{attempt}.csv"
+            sample.to_csv(path, index=False)
+            sets.append(SyntheticSet(fill_level=level, rows=count, path=path.resolve()))
+    except Exception:
+        update("sampling", status="failed")
+        raise
+    update("sampling", completed=len(rows), total=len(rows), status="completed",
+           detail="Synthetic training files saved")
     return GeneratorOutput(
         status=Status.SUCCESS,
         generator="ctgan",

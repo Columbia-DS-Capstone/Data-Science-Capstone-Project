@@ -10,6 +10,7 @@ dependencies = [
     "google-auth[requests]>=2.62.0",
     "imbalanced-learn>=0.14.2",
     "langgraph>=1.2.15",
+    "langsmith>=0.14.9",
     "lightgbm>=4.7.0",
     "matplotlib>=3.11.2",
     "numpy>=2.4.6",

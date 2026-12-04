@@ -45,6 +45,7 @@ from agentic_gan.tools.preprocessing import (
 )
 from agentic_gan.tools.smotenc import smotenc_rows
 from agentic_gan.utils.datasets import load_configs
+from agentic_gan.utils.progress import save_progress
 from agentic_gan.utils.synthetic import IS_SYNTHETIC
 
 __all__ = [
@@ -540,7 +541,7 @@ def _inputs(request, run, protocol_path):
         raise ValueError("Calibration or new feature exclusions require a new frozen protocol")
     config = load_configs()[cfg.dataset_name]
     config = replace(config, split={**config.split, "seed": cfg.split_seed})
-    expected_positive = "yes" if cfg.dataset_name == "bank_marketing" else 1
+    expected_positive = config.positive_class
     if cfg.positive_class not in (expected_positive, 1):
         raise ValueError("positive_class differs from the frozen target mapping")
     if cfg.target != config.target or cfg.split_ratios.model_dump() != {
@@ -1066,6 +1067,20 @@ def run_training(
     saved_protocol = folder / "training_protocol.json"
     saved_protocol.write_text(json.dumps(protocol, indent=2) + "\n")
     (folder / "training_plan.json").write_text(training_plan.model_dump_json(indent=2) + "\n")
+    total_fits = (
+        len(training_plan.seeds) * len(protocol["thresholds"])
+        * (2 + len(training_plan.smote_levels) + len(accepted))
+    )
+    progress = {
+        "completed": 0, "total": total_fits, "status": "running",
+        "failed": 0, "skipped": 0, "detail": "Preparing classifier training",
+    }
+
+    def update_progress(**values):
+        progress.update(values)
+        save_progress(folder / "progress.json", progress)
+
+    update_progress()
     records = []
     with threadpool_limits(limits=2):
         for seed in training_plan.seeds:
@@ -1078,8 +1093,14 @@ def run_training(
                     tool="baselines.build_models + _fit_record",
                     next_action="select on validation and save metrics",
                 )
-                group = [
-                    _fit_record(
+                group = []
+                for name, estimator in baselines.build_models(seed).items():
+                    update_progress(
+                        model=name, arm=ARM_LABELS[arm], fill_level=level, seed=seed,
+                        detail=f"{name} · {ARM_LABELS[arm]} · fill {(level or 0) * 100:g}% "
+                        f"· seed {seed}",
+                    )
+                    record = _fit_record(
                         arm,
                         level,
                         tables,
@@ -1095,8 +1116,13 @@ def run_training(
                         raw=raw,
                         synthetic_weight=cfg.synthetic_weight,
                     )
-                    for name, estimator in baselines.build_models(seed).items()
-                ]
+                    group.append(record)
+                    update_progress(
+                        completed=progress["completed"] + 1,
+                        failed=progress["failed"] + int(record.status is Status.FAILED),
+                        skipped=progress["skipped"] + int(record.status is Status.SKIPPED),
+                        detail=f"Finished {name} · {record.status.value.lower()}",
+                    )
                 group = _select_group(group)
                 excluded = [r.model for r in group if r.validation_probability_range == 0]
                 if excluded:
@@ -1124,6 +1150,10 @@ def run_training(
                 )
         cv_paths, cv_result = (None, None), None
         if cv_folds:
+            update_progress(
+                completed=None, total=None,
+                detail="Final classifier fits finished; running repeated cross-validation",
+            )
             cv_request = request.updated(
                 config=cfg.updated(seeds=training_plan.seeds, training_cv_folds=cv_folds),
                 accepted_synthetic=[
@@ -1153,6 +1183,9 @@ def run_training(
         notices.append(f"{constant} fits had constant validation scores and were not selectable")
     if cv_folds and training_plan.gan_levels and cv_gan_factory is None:
         notices.append("CTGAN repeated CV skipped: no fold-fitted, quality-checked cv_gan_factory")
+    update_progress(
+        completed=None, total=None, detail="Saving metrics and writing training summary"
+    )
     write_run_summary(
         run,
         protocol,
@@ -1164,6 +1197,11 @@ def run_training(
         folder,
         use_llm=quality is not None,
         client=client,
+    )
+    update_progress(
+        completed=total_fits, total=total_fits, status="failed" if failures else "completed",
+        detail=f"Training finished · {failures} failed overall "
+        f"· {progress['skipped']} final fits skipped",
     )
     return TrainingOutput(
         status=Status.FAILED if failures else Status.SUCCESS,

@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 from ctgan import CTGAN
 
+from agentic_gan.utils.progress import ProgressCallback, observe_epochs, report_progress
 from agentic_gan.utils.synthetic import IS_SYNTHETIC, fill_counts
 
 __all__ = [
@@ -77,6 +78,7 @@ def train_ctgan(
     seed: int = 42,
     fill_missing: Mapping[str, Any] | None = None,
     log_path: str | Path | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> TrainedCTGAN:
     """Fit CTGAN on the cleaned training split (features plus target, no NaN).
 
@@ -122,7 +124,8 @@ def train_ctgan(
 
     logger.info("Training CTGAN on %d rows x %d columns (%s)", len(df), df.shape[1], device)
     start = time.perf_counter()
-    model.fit(df, discrete_columns=discrete)
+    with observe_epochs(model, epochs, progress_callback):
+        model.fit(df, discrete_columns=discrete)
     seconds = time.perf_counter() - start
 
     losses = model.loss_values.copy()
@@ -165,6 +168,7 @@ def sample_synthetic(
     max_rounds: int = 20,
     conditional: bool = True,
     range_report: dict[str, dict[str, float]] | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> pd.DataFrame:
     """Return exactly ``n`` synthetic rows of ``target_col == target_value`` with is_synthetic=1.
 
@@ -190,6 +194,7 @@ def sample_synthetic(
         raise ValueError("n must be a positive integer")
     if seed is not None:
         model.model.set_random_state(seed)
+    report_progress(progress_callback, 0, n)
 
     seen: set[tuple] = set()
     if drop_duplicates_of is not None:
@@ -234,6 +239,7 @@ def sample_synthetic(
             batch = batch.iloc[keep]
         kept.append(batch.head(need))
         total += len(kept[-1])
+        report_progress(progress_callback, total, n)
         if total >= n:
             break
     else:

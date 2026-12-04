@@ -52,12 +52,14 @@ def start_run(name: str) -> int:
         return 400
     if datasets()["running"]:
         return 409
-    env = dict(os.environ, LANGSMITH_TRACING="false", AGENTIC_GAN_PROGRESS="1")
+    env = dict(os.environ, AGENTIC_GAN_PROGRESS="1")
     envfile = ROOT / ".env"  # same Vertex settings the e2e script loads
     for line in envfile.read_text(encoding="utf-8").splitlines() if envfile.exists() else []:
         if "=" in line and not line.lstrip().startswith("#"):
             k, v = line.split("=", 1)
             env.setdefault(k.strip(), v.strip().strip("\"'"))
+    env.setdefault("LANGSMITH_HIDE_INPUTS", "true")
+    env.setdefault("LANGSMITH_HIDE_OUTPUTS", "true")
     libs = glob.glob(str(ROOT / ".venv/lib/python*/site-packages/sklearn/.dylibs"))
     if libs:  # OpenMP workaround for macOS, as in scripts/run_e2e_bank.sh
         env["DYLD_LIBRARY_PATH"] = libs[0] + os.pathsep + env.get("DYLD_LIBRARY_PATH", "")
@@ -87,7 +89,7 @@ def r3(text: str) -> str:
     return _LONG_NUM.sub(lambda m: f"{float(m.group()):.3f}", text)
 
 
-METRICS = ("f1", "pr_auc", "precision", "recall")
+METRICS = ("f1", "pr_auc", "roc_auc", "precision", "recall")
 
 
 GATES = {
@@ -146,11 +148,19 @@ def _evaluation(run: Path) -> dict | None:
     ev, comp = run / "report/evidence.json", run / "report/comparisons.csv"
     if not (ev.exists() and comp.exists()):
         return None
-    verdicts = [v for v in json.loads(ev.read_text(encoding="utf-8"))["verdicts"] if v["reference"] == "original"]
+    evidence = json.loads(ev.read_text(encoding="utf-8"))
+    verdicts = [v for v in evidence["verdicts"] if v["reference"] == "original"]
+    volume = evidence.get("volume_decision") or {}
+    if "level" in volume:  # historical single-decision reports
+        volume = {}
     with comp.open(encoding="utf-8") as f:
-        means = {(c["arm"], float(c["fill_level"]), c["metric"]): float(c["mean"])
-                 for c in csv.DictReader(f) if c["split"] == "test" and c["reference"] == "original"}
+        comparisons = {(c["arm"], float(c["fill_level"]), c["metric"]): c
+                       for c in csv.DictReader(f)
+                       if c["split"] == "test" and c["reference"] == "original"}
+    means = {key: float(c["mean"]) for key, c in comparisons.items()}
     keys = sorted({(v["arm"], v["fill_level"]) for v in verdicts}, key=lambda k: (k[0] != "cleaned", k[1]))
+    if not keys:
+        return None
     by = {(v["arm"], v["fill_level"], v["metric"]): v for v in verdicts}
     # The classifier the training agent picked (on validation PR-AUC) for each seed behind a mean.
     picked: dict[tuple[str, float], Counter] = {}
@@ -162,16 +172,29 @@ def _evaluation(run: Path) -> dict | None:
                     picked.setdefault((c["arm"], float(c["fill_level"])), Counter())[c["model"]] += 1
 
     def classifier(arm: str, fill: float) -> str:
-        return ", ".join(f"{m} ×{n}" if len(picked[(arm, fill)]) > 1 else m
+        return ", ".join(f"{m} ×{n}"
                          for m, n in picked.get((arm, fill), Counter()).most_common()) or "unknown"
 
-    rows = [{"arm": a, "fill": fl, "model": classifier(a, fl), "cells": [
-        {"mean": means.get((a, fl, m)), "lift": by[(a, fl, m)]["lift"]["test"], "verdict": by[(a, fl, m)]["verdict"]}
+    def cell(arm: str, fill: float, metric: str) -> dict:
+        key = (arm, fill, metric)
+        verdict = by.get(key, {})
+        lift = verdict.get("lift", {}).get("test")
+        if lift is None:
+            paired_lift = comparisons.get(key, {}).get("diff_mean")
+            lift = float(paired_lift) if paired_lift else None
+        return {"mean": means.get(key), "lift": lift,
+                "verdict": verdict.get("verdict", "not evaluated")}
+
+    rows = [{"arm": a, "fill": fl, "model": classifier(a, fl),
+             "chosen": (volume.get(a, {}).get("fill_level") == fl
+                        or (a == "cleaned" and any(d["fill_level"] == 0 for d in volume.values()))),
+             "cells": [
+        cell(a, fl, m)
         for m in METRICS]} for a, fl in keys]
     reference = [means.get(("original", 0.0, m)) for m in METRICS]
 
     findings = []
-    for arm in ("cleaned", "smotenc"):
+    for arm in dict.fromkeys(a for a, _ in keys):
         for m in METRICS:
             vs = sorted((v for v in verdicts if v["arm"] == arm and v["metric"] == m), key=lambda v: v["fill_level"])
             if not vs:
@@ -196,7 +219,7 @@ def _evaluation(run: Path) -> dict | None:
     return {"metrics": list(METRICS), "reference": reference, "rows": rows, "findings": findings,
             "reference_model": classifier("original", 0.0),
             "best": {"arm": best[0], "fill": best[1], "model": classifier(*best), "f1": means.get((best[0], best[1], "f1"))},
-            "sections": sections}
+            "sections": sections, "volume_decisions": volume}
 
 
 def _summaries(run: Path, decisions: list[dict]) -> dict[str, dict]:
@@ -286,10 +309,18 @@ def run_view(run_id: str) -> dict | None:
             models[d["agent"]] = model
     # Drop prompts/context: large, and the UI only needs the outcome and rationale.
     slim = [{k: d.get(k) for k in ("agent", "rule", "outcome", "rationale")} for d in decisions]
+    progress_path = run / "synthetic/progress.json"
+    progress = json.loads(progress_path.read_text()) if progress_path.exists() else None
+    training_path = run / "models/progress.json"
+    training_progress = json.loads(training_path.read_text()) if training_path.exists() else None
+    if (training_progress and state["stages"]["training"]["status"] == "FAILED"
+            and training_progress["status"] == "running"):
+        training_progress.update(status="failed", detail="Classifier training stage failed")
     return {"run_id": run_id, "state": state, "stages": [str(s) for s in STAGE_ORDER],
             "agent_of": AGENT_OF, "models": models, "decisions": slim,
             "summaries": _summaries(run, decisions),
-            "evaluation": _evaluation(run)}
+            "evaluation": _evaluation(run), "generation_progress": progress,
+            "training_progress": training_progress}
 
 
 class Handler(BaseHTTPRequestHandler):

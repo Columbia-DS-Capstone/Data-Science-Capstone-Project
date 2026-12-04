@@ -26,6 +26,11 @@ class DatasetConfig:
     # batch_size, pac, discriminator_steps, max_minutes. None means the tool's defaults.
     ctgan: dict | None = None
 
+    @property
+    def positive_class(self) -> str | int:
+        """Raw label; keep derived metadata out of the frozen protocol's config hash."""
+        return "yes" if self.name == "bank_marketing" else 1
+
 
 def load_configs(path=None):
     path = Path(path) if path else Path(__file__).with_name("datasets.json")

@@ -73,7 +73,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from agentic_gan.orchestrator.decisions import log_progress
 from agentic_gan.tools.ctgan_sampling import CODED_MAX_VALUES
+from agentic_gan.utils.progress import ProgressCallback, report_progress
 from agentic_gan.utils.synthetic import IS_SYNTHETIC
 
 __all__ = [
@@ -553,13 +555,18 @@ def _epoch_row(phase: str, epoch: int, **means: float) -> dict[str, Any]:
             f"TimeGAN diverged in the {phase} phase at epoch {epoch}: "
             f"non-finite {', '.join(broken)}"
         )
+    losses = " ".join(f"{name}={value:.4f}" for name, value in means.items())
+    log_progress("timegan", f"phase={phase} epoch={epoch} {losses}")
     row: dict[str, Any] = {"Phase": phase, "Epoch": epoch}
     row.update({column: float("nan") for column in LOSS_COLUMNS})
     row.update(means)
     return row
 
 
-def _autoencoder_phase(embedder, recovery, optimiser, batch, steps, epochs) -> list[dict]:
+def _autoencoder_phase(
+    embedder, recovery, optimiser, batch, steps, epochs, progress_callback=None,
+) -> list[dict]:
+    log_progress("timegan", f"phase=autoencoder start epochs={epochs} steps_per_epoch={steps}")
     rows = []
     for epoch in range(1, epochs + 1):
         losses = []
@@ -570,10 +577,14 @@ def _autoencoder_phase(embedder, recovery, optimiser, batch, steps, epochs) -> l
             optimiser.step()
             losses.append(loss.item())
         rows.append(_epoch_row("autoencoder", epoch, **{"Embedder Loss": float(np.mean(losses))}))
+        report_progress(progress_callback, epoch, epochs)
     return rows
 
 
-def _supervised_phase(embedder, supervisor, optimiser, batch, steps, epochs) -> list[dict]:
+def _supervised_phase(
+    embedder, supervisor, optimiser, batch, steps, epochs, progress_callback=None,
+) -> list[dict]:
+    log_progress("timegan", f"phase=supervised start epochs={epochs} steps_per_epoch={steps}")
     rows = []
     for epoch in range(1, epochs + 1):
         losses = []
@@ -588,10 +599,14 @@ def _supervised_phase(embedder, supervisor, optimiser, batch, steps, epochs) -> 
         rows.append(
             _epoch_row("supervised", epoch, **{"Supervised Loss": float(np.mean(losses))})
         )
+        report_progress(progress_callback, epoch, epochs)
     return rows
 
 
-def _joint_phase(networks, optimisers, batch, noise, steps, epochs, gamma) -> list[dict]:
+def _joint_phase(
+    networks, optimisers, batch, noise, steps, epochs, gamma, progress_callback=None,
+) -> list[dict]:
+    log_progress("timegan", f"phase=joint start epochs={epochs} steps_per_epoch={steps}")
     embedder, recovery, supervisor, generator, discriminator = networks
     generator_opt, embedder_opt, discriminator_opt = optimisers
     rows = []
@@ -650,6 +665,7 @@ def _joint_phase(networks, optimisers, batch, noise, steps, epochs, gamma) -> li
                 "joint", epoch, **{column: float(np.mean(history[column])) for column in history}
             )
         )
+        report_progress(progress_callback, epoch, epochs)
     return rows
 
 
@@ -665,6 +681,7 @@ def train_timegan(
     seed: int = 42,
     device: str = "cpu",
     log_path: str | Path | None = None,
+    progress_callback: ProgressCallback | None = None,
 ) -> TrainedTimeGAN:
     """Fit TimeGAN on every row of ``train_df``, which must be the training split only.
 
@@ -676,8 +693,10 @@ def train_timegan(
     ``max(rows // batch_size, 1)`` steps, each on a batch drawn with replacement. The loss
     history (one row per phase and epoch) is returned on the model and written to ``log_path``
     as CSV when given. ``train_df`` is not changed.
+    ``progress_callback`` receives completed/total epochs across all three phases.
     """
     _validate_args(epochs, batch_size, hidden_dim, device)
+    report_progress(progress_callback, 0, 3 * epochs)
     if not _is_whole(seed):
         raise ValueError(f"seed must be a whole number, got {seed!r}")
     layout = fit_layout(train_df, target_col, static_columns, step_columns)
@@ -724,8 +743,18 @@ def train_timegan(
     for network in networks:
         network.train()
     start = time.perf_counter()
-    rows = _autoencoder_phase(embedder, recovery, autoencoder_opt, batch, steps, epochs)
-    rows += _supervised_phase(embedder, supervisor, supervisor_opt, batch, steps, epochs)
+    log_progress(
+        "timegan", f"training start rows={n_rows} device={use} epochs_per_phase={epochs} "
+        f"total_epochs={3 * epochs} batch_size={batch_size}",
+    )
+    rows = _autoencoder_phase(
+        embedder, recovery, autoencoder_opt, batch, steps, epochs,
+        lambda done, total: report_progress(progress_callback, done, 3 * total),
+    )
+    rows += _supervised_phase(
+        embedder, supervisor, supervisor_opt, batch, steps, epochs,
+        lambda done, total: report_progress(progress_callback, epochs + done, 3 * total),
+    )
     rows += _joint_phase(
         networks,
         (generator_opt, embedder_opt, discriminator_opt),
@@ -734,8 +763,10 @@ def train_timegan(
         steps,
         epochs,
         gamma,
+        lambda done, total: report_progress(progress_callback, 2 * epochs + done, 3 * total),
     )
     train_seconds = time.perf_counter() - start
+    log_progress("timegan", f"training complete elapsed_seconds={train_seconds:.1f}")
     for network in networks:
         network.eval()
 
@@ -802,6 +833,7 @@ def sample_timegan(
     row_filter: Callable[[pd.DataFrame], pd.Series] | None = None,
     drop_duplicates_of: pd.DataFrame | None = None,
     max_rounds: int = 100,
+    progress_callback: ProgressCallback | None = None,
 ) -> pd.DataFrame:
     """Sample ``n`` synthetic rows from a fitted TimeGAN.
 
@@ -818,7 +850,7 @@ def sample_timegan(
     logs a warning and returns what is available; the caller decides how to handle the
     shortfall.
 
-    The model is not mutated.
+    The model is not mutated. ``progress_callback`` receives kept/required row counts.
     """
     if not _is_whole(n) or n <= 0:
         raise ValueError("n must be a positive integer")
@@ -844,7 +876,10 @@ def sample_timegan(
     usable = 0
     keep_rate = 1.0
 
-    for _ in range(max_rounds):
+    log_progress("timegan", f"sampling start target_rows={n} max_rounds={max_rounds}")
+    report_progress(progress_callback, 0, n)
+    for round_number in range(1, max_rounds + 1):
+        round_start = time.perf_counter()
         need = n - total
         request = min(int(need / max(keep_rate, 0.02) * 1.2) + 10, 100_000)
         batch = _generate(model, request, rng)
@@ -869,7 +904,13 @@ def sample_timegan(
 
         kept.append(batch.head(need))
         total += len(kept[-1])
+        report_progress(progress_callback, total, n)
         keep_rate = usable / max(drawn, 1)
+        log_progress(
+            "timegan", f"sampling round={round_number}/{max_rounds} drawn={drawn} "
+            f"kept={total}/{n} progress={100 * total / n:.1f}% "
+            f"round_seconds={time.perf_counter() - round_start:.1f}",
+        )
 
         if total >= n:
             break
@@ -879,6 +920,9 @@ def sample_timegan(
             total, n, max_rounds,
         )
 
+    log_progress(
+        "timegan", f"sampling {'complete' if total >= n else 'shortfall'} kept={total}/{n}"
+    )
     out = pd.concat(kept, ignore_index=True).head(n)
     out[IS_SYNTHETIC] = 1
     return out[[*columns, IS_SYNTHETIC]].reset_index(drop=True)

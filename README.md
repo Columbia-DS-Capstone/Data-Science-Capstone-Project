@@ -1,180 +1,168 @@
-# Data-Science-Capstone-Project
+# Agentic GAN for Financial Data
 
-DS Capstone — Agentic GAN Framework for Synthetic Financial Data Generation, Data Repair, and Bank Marketing Response Modeling
+Columbia University Data Science Capstone · TD Bank · Team 23
 
-Columbia University — M.S. in Data Science
-Course: Data Science Capstone
-Industry Partner: TD Bank
-Domain: Finance
-
-Focus Areas: Generative AI · Machine Learning · Predictive Modeling · Reinforcement Learning
-
-Overview
-
-This project was developed as part of the Data Science Capstone for the M.S. in Data Science at Columbia University in collaboration with TD Bank.
-
-The goal is to build an agentic generative modeling framework for financial tabular data that can:
-
-generate high-fidelity synthetic financial/customer data,
-
-identify and repair incomplete or low-quality records,
-
-evaluate whether synthetic data preserves the statistical structure of real data, and
-
-improve downstream bank marketing response prediction under realistic data-quality and class-imbalance constraints.
-
-The project combines Generative Adversarial Networks (GANs), statistical data-quality evaluation, supervised machine learning, and agent-based orchestration into a reproducible end-to-end workflow.
-
-Problem Statement
-
-Financial institutions often work with datasets that contain missing values, imbalanced outcomes, limited samples, and privacy-sensitive customer attributes. These constraints can reduce the effectiveness of predictive models and make data sharing or experimentation difficult.
-
-This capstone investigates whether synthetic-data generation and automated data-repair workflows can improve model development while preserving important properties of the original dataset.
+A reproducible pipeline for cleaning financial tabular data, generating synthetic
+minority-class examples, checking their quality, and measuring downstream classification
+performance. Six stages run in order: **split → preprocessing → model selection → quality
+check → training → evaluation**. Bounded Gemini calls explain decisions; Python enforces
+splits, quality rules, allowed settings, and evaluation protocols.
 
 ## Setup
 
-1. Install [uv](https://docs.astral.sh/uv/).
-   - **Mac users:** also run `brew install libomp` (needed by XGBoost and LightGBM).
-2. From the repo root, run `uv sync`. This creates `.venv` with the exact package versions in `uv.lock`.
-3. Run code with `uv run ...`. For notebooks, run `uv run jupyter lab`, or select `.venv` as the kernel in VS Code.
+Use Python 3.12, [uv](https://docs.astral.sh/uv/), and a Node.js version supported by Vite 8.
+On macOS, install OpenMP with `brew install libomp`.
 
-To add a package, run `uv add <package>`, then commit both `pyproject.toml` and `uv.lock`. Don't use pip, conda or a requirements.txt.
+```bash
+uv sync --frozen
+npm --prefix frontend ci
+npm --prefix frontend run build
+```
 
-Run the orchestrator with `uv run python -m agentic_gan.orchestrator --dataset bank_marketing`. It uses real split, preprocessing, model selection, quality, training, and evaluation stages, then writes a decision log and run summary under `runs/`. A failed stage writes a partial report. The summary uses Vertex when its environment and ADC are configured, and logs a deterministic fallback otherwise.
-Print its LangGraph Mermaid diagram with `uv run python -m agentic_gan.orchestrator --diagram`.
+Create `.env` from [.env.example](.env.example) if it does not already exist. Configure
+`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, and `VERTEX_MODEL`, then authenticate:
 
-## Repository layout
+```bash
+gcloud auth application-default login
+```
 
-- `src/agentic_gan/`: the system (orchestrator, agents, tools, schemas)
-- `docs/`: architecture and design docs
-- `eda/`: exploratory notebooks and baseline models
-- `tests/`: automated tests
-- `runs/`: pipeline run outputs, created at runtime and not tracked
+Optional LangSmith settings in `.env` enable per-agent token and cost tracing. See
+[tracing setup](docs/llm_agents.md#langsmith-token-and-cost-tracing). Live Vertex calls
+incur provider charges; viewing saved runs does not train models or call Vertex.
 
-Academic Context
+Dependencies are locked in `uv.lock`. Use `uv add <package>` for changes and commit both
+`pyproject.toml` and `uv.lock`.
 
-This repository contains work completed for the Data Science Capstone within the M.S. in Data Science program at Columbia University.
+## Web dashboard
 
-The project is an academic collaboration with TD Bank and is intended for research, experimentation, and educational purposes. Any proprietary, confidential, or restricted data should not be committed to this public repository.
+From the repository root:
 
-Contributors
+```bash
+uv run --frozen python -m agentic_gan.web <port>
+```
 
-Columbia University — M.S. in Data Science
-Capstone Team — TD Bank Industry Project
+Open **http://127.0.0.1:[port]**. Select a dataset and click **Start**, or open a saved run.
+The port is optional; omitting it uses 8000. Rebuild the frontend after changing its source.
 
-Add team member names, faculty advisor, and industry mentor here.
+The dashboard shows stage status, decisions, quality checks, and the final report. New runs
+include CTGAN epoch/sample-pool progress and classifier progress by model, arm, fill, and
+seed. Evaluation charts show validation PR-AUC lifts and 95% bootstrap intervals against
+cleaned real-only data; expand each decision for its full rationale and numerical table.
 
-License / Usage
+## Run from the terminal
 
-This project was created for academic purposes. Usage of project code, data, or derived artifacts should comply with Columbia University requirements, applicable licenses, and any confidentiality or data-use agreements associated with the industry-sponsored capstone.
+The shared runner loads `.env`, enables terminal progress, and configures the macOS
+OpenMP workaround:
 
-## Shared preprocessing
+```bash
+bash scripts/run_e2e.sh default
+bash scripts/run_e2e.sh bank_marketing
+```
 
-One script prepares Bank Marketing, Default, Polish Bankruptcy, and IEEE-CIS data:
-`src/agentic_gan/tools/preprocessing.py`.
+It also accepts `polish` and `ieee_cis`. Each invocation creates a new `runs/<dataset>_<id>/`
+with configuration, state, models, predictions, a manifest, decisions, and reports.
+A failed stage produces a partial report. Run one dataset at a time for the demo.
 
-### Configuration
+Default now tries **TimeGAN** for its monthly payment history. If disabled, unsuccessful,
+or rejected by the quality gate, it falls back to CTGAN. Bank uses the CTGAN V2 recipe;
+V3 sampling modes are available, but the recorded experiments did not justify switching
+its default. Only quality-accepted GAN levels enter classifier training.
 
-Edit [datasets.json](src/agentic_gan/utils/datasets.json) to set each dataset's input path, target column, categorical columns, imputation method, and split settings. Bank, Default, and Polish use stratified **60% training / 20% validation / 20% test**, **seed 42**, and **median imputation**. IEEE-CIS uses the fixed time split, deduplication, and training-only sample from issue #50. Bank's post-call `duration` feature is excluded by default.
+The local pipeline defaults to seed **42** and fills **1%, 2.5%, 5%, 10%, 25%** of the
+minority-to-majority training-count gap. Validation selects a fill independently for GAN
+and SMOTENC; **0% is a valid choice**. `RunConfig.synthetic_weight` defaults to 1.0 and can
+reduce synthetic-row influence. See [training](docs/training.md) for weighted experiments.
 
-Place the raw inputs at the configured paths (relative to the repo root):
+See [demo instructions](docs/demo.md) for setup, stage-by-stage presentation guidance,
+artifact checks, and teammate reproduction.
 
-| Dataset | Default input |
-|---|---|
+## Datasets and preprocessing
+
+Input paths, targets, categorical features, and split recipes live in
+[datasets.json](src/agentic_gan/utils/datasets.json).
+
+| Dataset | Local input |
+| --- | --- |
 | Bank Marketing | `data/raw/bank_marketing.csv` |
-| Default | `data/raw/default.csv` |
+| Default of Credit Card Clients | `data/raw/default.csv` |
 | Polish Bankruptcy | `data/raw/polish_companies_bankruptcy_uci365.zip` |
-| IEEE-CIS | `data/external/train_transaction.csv` and `train_identity.csv` |
+| IEEE-CIS Fraud | `data/external/train_transaction.csv` and `train_identity.csv` |
 
-The script reads local inputs; it does not download them. See the [input format details](docs/preprocessing.md) before preparing the files.
+Bank, Default, and Polish use stratified **60/20/20** splits with seed 42. Bank excludes
+post-call `duration` by default. IEEE-CIS uses fixed time cutoffs, deduplication, and a
+training-only sample. All learned cleaning, encoding, and scaling use training rows only.
 
-### Run
-
-After `uv sync`, run from the repo root:
-
-```bash
-uv run python -m agentic_gan.tools.preprocessing --dataset bank_marketing
-uv run python -m agentic_gan.tools.preprocessing --dataset default
-uv run python -m agentic_gan.tools.preprocessing --dataset polish
-uv run python -m agentic_gan.tools.preprocessing --dataset ieee_cis
-```
-
-The script generates splits directly from the config. The same input rows in the same order, settings, and software versions reproduce the same splits. Imputation, category encoding, and scaling are learned **only from training rows**.
-
-Optional overrides include `--config /path/to/datasets.json`, `--input /path/to/source`, `--imputation mean`, and `--include-duration` for a post-call Bank diagnostic.
-
-### Outputs
-
-Results are written to `data/interim/<dataset>/`:
-
-Bank, Default and Polish each contain:
-
-- `train_cleaned.csv`
-- `validation_cleaned.csv`
-- `test_cleaned.csv`
-
-These tables contain corrected and imputed features before encoding/scaling. `source_row` identifies source rows and must be excluded from model/GAN features. The baseline runner fits encoding and scaling in memory using training rows only. IEEE-CIS uses the time split and training sample from issue #50, and also writes sparse scaled/encoded matrices, encoder settings, a treatment log, and a manifest under `data/interim/ieee_cis/`. Its identifier and time columns are excluded from features; all fitted cleaning and encoding rules come from the training sample. Raw inputs and generated outputs are ignored by Git.
-
-See [preprocessing setup and tool API](docs/preprocessing.md) for dataset treatments and preprocessing tool reuse.
-
-## Baseline models
-
-Compare original and cleaned data with four fixed models: gradient boosting, LightGBM,
-CatBoost, and stacking. Use Python 3.12 and `uv sync --frozen` first:
+To prepare cleaned files separately:
 
 ```bash
-uv run python -m agentic_gan.tools.baselines --dataset default --arm both --cv-folds 0
-uv run python -m agentic_gan.tools.baselines --dataset polish --arm both --cv-folds 0
-uv run python -m agentic_gan.tools.baselines --dataset bank_marketing --arm both --cv-folds 0
-uv run python -m agentic_gan.tools.baselines --dataset ieee_cis --arm both --cv-folds 0
+uv run --frozen python -m agentic_gan.tools.preprocessing --dataset default
 ```
 
-Run these commands sequentially because they share `results/baselines.csv`. On the first
-original-arm run, each model's threshold maximizes **validation F1**. Those numerical
-thresholds are saved in `results/baseline_protocol_<dataset>_42_cv<folds>.json` and reused for
-cleaned and augmented arms. IEEE-CIS uses `--cv-folds 0` because full-data CV is optional and
-prohibitively slow at its 100k-row training size; the Training Agent reads this setting from
-the protocol. An existing protocol is never silently overwritten or retuned.
-Run `--arm both` or `--arm original` before running cleaned alone. Changed input data,
-splits, model settings, or dependency versions require a separate experiment directory.
+This writes cleaned train, validation, and test tables under `data/interim/<dataset>/`.
+Exclude the `source_row` audit column from model inputs. IEEE-CIS additionally writes
+sparse encoded matrices and fitted settings. See [preprocessing details](docs/preprocessing.md)
+for treatments, source formats, overrides, and Kaggle access requirements.
 
-Both arms read raw inputs. Preprocessing fits inside training CV folds and stacking's
-inner folds; the final fit uses training rows only. Models are ranked by validation
-trapezoidal PR-AUC. Only the validation winner gets test metrics. CSV metrics prioritize
-PR-AUC and F1, with accuracy last. Non-winner test cells are intentionally empty. The
-per-run JSON files retain diagnostics, model settings, source/split hashes, and versions.
-The refreshed protocols use seed 42 with optional training CV disabled for speed. CV, when
-enabled, reports threshold-independent PR-AUC and ROC-AUC. Matching dataset/arm/seed/CV rows
-are replaced on rerun.
+## Evaluation and recorded results
 
-The file-based Training Agent is `agents.training.run_training(request, run)`. It runs the
-frozen suite on original, cleaned, SMOTENC, and quality-accepted CTGAN arms, saves models and
-predictions, and returns `TrainingOutput`. See [docs/training.md](docs/training.md) for its
-input contract, validation-only summaries, and optional repeated CV.
+The frozen classifier suite is Gradient Boosting, LightGBM, CatBoost, and Stacking.
+It compares original, cleaned, SMOTENC, and quality-accepted GAN training data using
+real holdouts. Thresholds come from original-arm validation F1; models are selected
+on validation PR-AUC. Test scores do not select models, generator settings, or fill levels.
+Changed reference models, data, or dependency versions require a separate experiment;
+do not overwrite frozen protocols to bypass drift checks.
 
-The lower-level in-memory helper also consumes the frozen protocol:
+To create a baseline protocol when one is not available:
 
-```python
-from agentic_gan.agents.training import run_training_arms
-
-results = run_training_arms(
-    training_sets, X_val, y_val, X_test, y_test,
-    protocol_path="results/baseline_protocol_bank_marketing_42_cv0.json",
-    seed=42, cv_folds=0,
-)
+```bash
+uv run --frozen python -m agentic_gan.tools.baselines --dataset default --arm both --cv-folds 0
 ```
 
-Supply the same real holdouts and feature schema for every arm. Synthetic rows belong
-only in the training inputs and use the real-training-fitted encoder. For raw data,
-supply an unfitted `preprocessor=`; for encoded data, omit it. The lower-level
-`run_models(..., thresholds=protocol["thresholds"])` API is also available. Omitting
-thresholds is reserved for original-arm calibration, not for comparison arms.
+Run baseline commands sequentially because they share `results/baselines.csv`. See
+[baseline rationale](docs/notes/baselines.md) and [evaluation rules](docs/evaluation.md).
 
-The augmented runner also requires frozen protocols and the full four-model suite.
-It now defaults to seed 42, the seed frozen here. Additional seeds require reference
-protocols calibrated on the same real holdouts; changed holdout labels/order are rejected.
-It writes `results/augmented_bank_marketing_frozen.csv`, keeping the historical 0.5
-results separate. This task does not rerun the historical augmentation experiments.
+Recent committed experiments:
 
-See [baseline results and rationale](docs/notes/baselines.md) for the model choices,
-thresholds, measured results, and dataset-specific explanations.
+- [Fine volume grids](results/volume/README.md): Bank and Default select 0% synthetic fill;
+  no candidate demonstrates a reliable gain over cleaned data.
+- [Bank synthetic-weight sweep](results/weights/README.md): no reliable gain at weights
+  0.25, 0.5, or 1.0; two high-fill SMOTENC cells show reliable losses.
+- [TimeGAN on Default](docs/notes/timegan_default.md): implemented and benchmarked, but the
+  recorded 10% experiment fails fidelity checks and does not beat cleaned training.
+
+These experiment reports describe their own configurations. They do not establish that
+all future runs, generators, or synthetic datasets will have the same outcome.
+
+## Development and documentation
+
+```bash
+uv run --frozen pytest -m "not live"
+npm --prefix frontend test
+npm --prefix frontend run build
+```
+
+On macOS, if native model tests hit the known OpenMP conflict, start them with the same
+shared runtime used by the demo runner:
+
+```bash
+DYLD_LIBRARY_PATH="$PWD/.venv/lib/python3.12/site-packages/sklearn/.dylibs" \
+  uv run --frozen pytest -m "not live"
+```
+
+Offline tests use scripted LLM responses and do not upload LangSmith traces. Live tests
+require an explicit opt-in; see [LLM runtime](docs/llm_agents.md).
+
+| Location | Contents |
+| --- | --- |
+| `src/agentic_gan/` | Orchestrator, agents, model tools, schemas, dashboard API |
+| `frontend/` | React dashboard |
+| `tests/` | Python regression tests |
+| `eda/` | Exploratory notebooks and standalone generator experiments |
+| `results/` | Committed metrics, figures, and experiment notes |
+| `runs/` | Local pipeline artifacts, ignored by Git |
+
+Further reading: [architecture](docs/architecture.md), [generator selection](docs/notes/issue-82-model-selection-agent-changelog.md),
+[training](docs/training.md), [evaluation](docs/evaluation.md), and [demo](docs/demo.md).
+
+This repository is an academic research collaboration. Follow each dataset's usage terms;
+do not commit credentials or proprietary, confidential, or restricted data.
