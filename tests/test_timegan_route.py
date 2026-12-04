@@ -262,7 +262,8 @@ def _rule_probe() -> pd.DataFrame:
     return probe
 
 
-def test_default_attempt_1_trains_timegan(tmp_path, stubs):
+def test_default_attempt_1_trains_timegan(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     frame = _default_frame()
     request, run = _request(tmp_path, _config(tmp_path), frame)
@@ -306,7 +307,8 @@ def test_default_attempt_1_trains_timegan(tmp_path, stubs):
     assert kept.tolist() == [False, True, False]
 
 
-def test_timegan_runtime_error_falls_back_to_ctgan(tmp_path, stubs):
+def test_timegan_runtime_error_falls_back_to_ctgan(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     timegan.error = RuntimeError("simulated training failure")
     timegan.write_partial_fill = True
@@ -329,7 +331,8 @@ def test_timegan_runtime_error_falls_back_to_ctgan(tmp_path, stubs):
     _assert_default_recipe(_ctgan_hyperparameters(run))
 
 
-def test_failed_gate_trains_ctgan_on_attempt_2(tmp_path, stubs):
+def test_failed_gate_trains_ctgan_on_attempt_2(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     request, run = _request(tmp_path, _config(tmp_path), _default_frame())
     first = run_model_selection(request, run)
@@ -359,7 +362,8 @@ def test_failed_gate_trains_ctgan_on_attempt_2(tmp_path, stubs):
     _assert_default_recipe(settings)
 
 
-def test_attempt_3_adjusts_the_attempt_2_recipe(tmp_path, stubs):
+def test_attempt_3_adjusts_the_attempt_2_recipe(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     request, run = _request(tmp_path, _config(tmp_path), _default_frame())
     run_model_selection(request, run)
@@ -389,9 +393,8 @@ def test_attempt_3_adjusts_the_attempt_2_recipe(tmp_path, stubs):
     assert settings_key(settings) != settings_key(retry_row.inputs["previous_settings"])
 
 
-def test_timegan_disabled_trains_ctgan_recipe(tmp_path, stubs, monkeypatch):
+def test_timegan_disabled_trains_ctgan_recipe(tmp_path, stubs):
     timegan, ctgan = stubs
-    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", False)
     request, run = _request(tmp_path, _config(tmp_path), _default_frame())
     output = run_model_selection(request, run)
 
@@ -403,7 +406,8 @@ def test_timegan_disabled_trains_ctgan_recipe(tmp_path, stubs, monkeypatch):
     _assert_default_recipe(_ctgan_hyperparameters(run))
 
 
-def test_rule_override_from_timegan_propagates(tmp_path, stubs):
+def test_rule_override_from_timegan_propagates(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     timegan.error = RuleOverrideError("the LLM changed the generator")
     request, run = _request(tmp_path, _config(tmp_path), _default_frame())
@@ -413,7 +417,8 @@ def test_rule_override_from_timegan_propagates(tmp_path, stubs):
     assert ctgan.trains == []
 
 
-def test_timegan_import_error_falls_back_to_ctgan(tmp_path, stubs):
+def test_timegan_import_error_falls_back_to_ctgan(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     timegan.error = ImportError("torch not available")
     timegan.write_partial_fill = True
@@ -429,7 +434,8 @@ def test_timegan_import_error_falls_back_to_ctgan(tmp_path, stubs):
     assert not (folder / "timegan_loss_attempt_1.csv").exists()
 
 
-def test_short_timegan_sample_falls_back_to_ctgan(tmp_path, stubs):
+def test_short_timegan_sample_falls_back_to_ctgan(tmp_path, stubs, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     timegan, ctgan = stubs
     timegan.short_rows = 1
     request, run = _request(tmp_path, _config(tmp_path), _default_frame())
@@ -445,6 +451,7 @@ def test_short_timegan_sample_falls_back_to_ctgan(tmp_path, stubs):
 def test_timegan_publishes_training_and_sampling_progress(tmp_path, stubs, monkeypatch):
     from agentic_gan.agents import model_selection
 
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     snapshots = []
     original_save = model_selection.save_progress
 

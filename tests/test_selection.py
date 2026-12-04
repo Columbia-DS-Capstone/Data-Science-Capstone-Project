@@ -660,7 +660,8 @@ def test_missing_values_do_not_train(tmp_path, gan):
     assert gan.trains == []
 
 
-def test_default_selects_timegan_and_trains_it(tmp_path, gan):
+def test_default_selects_timegan_and_trains_it(tmp_path, gan, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     rows, positives = 2000, 600
     frame = pd.DataFrame({name: range(rows) for name in DEFAULT_WIDE_TEMPORAL})
     frame["SEX"] = 1
@@ -1002,7 +1003,8 @@ def test_a_retry_does_not_ask_for_an_explanation(tmp_path, gan):
     assert fake.calls[0][2] is RetrySettings
 
 
-def test_timegan_explanation_must_echo_timegan(tmp_path, gan):
+def test_timegan_explanation_must_echo_timegan(tmp_path, gan, monkeypatch):
+    monkeypatch.setattr("agentic_gan.agents.model_selection.TIMEGAN_ENABLED", True)
     rows, positives = 2000, 600
     frame = pd.DataFrame({name: range(rows) for name in DEFAULT_WIDE_TEMPORAL})
     frame["SEX"] = 1
