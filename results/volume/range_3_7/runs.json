@@ -1,0 +1,30 @@
+[
+  {
+    "dataset": "bank_marketing",
+    "synthetic_weight": 1.0,
+    "run_id": "bank_marketing_20261203-233101",
+    "successful_fits": 56,
+    "all_weights_applied": true
+  },
+  {
+    "dataset": "bank_marketing",
+    "synthetic_weight": 0.5,
+    "run_id": "bank_marketing_20261203-233218",
+    "successful_fits": 56,
+    "all_weights_applied": true
+  },
+  {
+    "dataset": "bank_marketing",
+    "synthetic_weight": 0.25,
+    "run_id": "bank_marketing_20261203-233812",
+    "successful_fits": 56,
+    "all_weights_applied": true
+  },
+  {
+    "dataset": "default",
+    "synthetic_weight": 1.0,
+    "run_id": "default_20261203-234557",
+    "successful_fits": 56,
+    "all_weights_applied": true
+  }
+]
