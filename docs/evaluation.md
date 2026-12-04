@@ -126,8 +126,9 @@ After pipeline training, the orchestrator uses `tools/volume.py::pick_fill` to c
 separately for CTGAN and SMOTENC from validation predictions only. Its real-only reference is
 cleaned at fill zero. It chooses the greatest PR-AUC lift whose paired-bootstrap lower bound
 exceeds zero, breaking ties toward smaller fills; otherwise it recommends real-only data.
-`state.json`, `decisions.jsonl`, the report and dashboard retain the choice and candidate
-intervals. The chosen comparison rows are marked in `comparisons.csv` and highlighted in the
+`state.json` stores CTGAN's choice as `level` and `reason`; `decisions.jsonl` retains both
+arms' choices and candidate intervals. The report and dashboard read those per-arm decisions.
+The chosen comparison rows are marked in `comparisons.csv` and highlighted in the
 report/dashboard. The test-set reporting rule remains separate and cannot change this choice.
 
 ```bash

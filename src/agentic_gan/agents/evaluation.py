@@ -9,7 +9,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from agentic_gan.llm import LLMStepOptions, run_llm_step
-from agentic_gan.orchestrator.decisions import log_decision, log_progress
+from agentic_gan.orchestrator.decisions import log_decision, log_progress, read_decisions
 from agentic_gan.orchestrator.manifest import RunDir
 from agentic_gan.orchestrator.state import RunState
 from agentic_gan.schemas import Arm, EvaluationInput, EvaluationOutput, Schema, Status
@@ -441,6 +441,14 @@ def run_evaluation(request: EvaluationInput, run: RunDir, *, client=None) -> Eva
     segments, counts, positive_rates = _segments_and_counts(request, run, state)
     comparison = _with_random_baselines(comparison, positive_rates)
     volume = state.model_dump(mode="json")["volume_decision"]
+    decisions = read_decisions(run)
+    arm_choices = {
+        choice["arm"]: choice
+        for choice in decisions.loc[decisions.rule.eq("volume_decision"), "outcome"]
+        if isinstance(choice, dict) and "arm" in choice
+    }
+    if arm_choices:
+        volume = arm_choices
     comparison["volume_choice"] = ""
     if isinstance(volume, dict) and "level" not in volume:
         for arm, decision in volume.items():
