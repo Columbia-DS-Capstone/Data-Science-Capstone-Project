@@ -158,7 +158,10 @@ def range_rows() -> pd.DataFrame:
             table["arm"], table["synthetic_weight"], table["in_range_3_7"], strict=True
         )
     ]
-    references["setting"] = [f"reference, weight {w:g} run" for w in references["synthetic_weight"]]
+    references["setting"] = [
+        f"this run's cleaned arm, weight {w:g} (published reference unchanged)"
+        for w in references["synthetic_weight"]
+    ]
     table = pd.concat([references, table], ignore_index=True)
     table["source"] = "range_3_7"
     return table

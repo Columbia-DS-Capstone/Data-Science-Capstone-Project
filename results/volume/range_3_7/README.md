@@ -33,8 +33,9 @@ uv run python eda/range_3_7/bootstrap_range.py --out results/volume/range_3_7/gr
 
 ## Platform note
 
-These runs were made on Linux. Bank's cleaned reference matches the published 0.4500 / 0.4811
-exactly. Default's comes out at 0.5334 / 0.5600 instead of 0.5318 / 0.5576: CatBoost fits and
-SMOTENC pools differ from the Nov 20 macOS runs by up to 0.007, while LightGBM, Gradient boosting
-and the CTGAN prefixes do not. Each lift is measured against the same run's cleaned arm. Rerun
-the commands above on macOS to match the published reference exactly.
+These runs are new and do not replace any earlier Default or Bank numbers. They were made on
+Linux. Bank's cleaned arm matches the published 0.4500 / 0.4811 exactly. This Default run's own
+cleaned arm scores 0.5334 / 0.5600, because CatBoost fits and SMOTENC pools differ from the Nov 20
+macOS runs by up to 0.007, while LightGBM, Gradient boosting and the CTGAN prefixes do not. Each
+lift here is measured against the same run's cleaned arm. The published Default reference stays
+0.5318 / 0.5576 (`volume/default_v2pipe/`).

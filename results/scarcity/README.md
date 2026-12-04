@@ -35,5 +35,4 @@ the run folder whose verified cleaned splits were used.
 uv run python eda/scarcity/run_scarcity.py --datasets bank_marketing default
 ```
 
-Run on Linux. CatBoost and SMOTENC differ from macOS by up to 0.007, so a macOS rerun can move
-individual cells slightly.
+Run on Linux. These are new results and replace no earlier numbers.

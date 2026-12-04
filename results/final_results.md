@@ -59,12 +59,14 @@ being realistic, and it is not robust to the model suite.
   five CTGAN cells differ from the committed files by up to 0.007 (see
   `volume/default_v2pipe/published_result_comparison.csv`).
 
-## Reproducibility
+## Earlier results are unchanged
 
-`range_3_7` and `scarcity` were run on Linux, while the Nov 20 runs were on macOS. Bank cleaned
-matches to every digit, as does every LightGBM and Gradient-boosting fit outside the SMOTENC arm.
-CatBoost fits and SMOTENC pools differ across the two platforms by up to 0.007 PR-AUC.
-Because of this, **the Default `range_3_7` cleaned reference is 0.5334 / 0.5600 instead of 0.5318
-/ 0.5576**. Its lifts are measured against that run's own cleaned arm, and no verdict depends on
-it. Rerunning `range_3_7` and `scarcity` on macOS should make them match the published reference
-(commands in `volume/range_3_7/README.md` and `scarcity/README.md`).
+The `cross_dataset`, `volume` and `weights` rows are read as committed, including the Default
+cleaned reference of 0.5318 / 0.5576 and the PR #149 Default CTGAN numbers. `range_3_7` and
+`scarcity` are new rows only and replace nothing.
+
+These new runs were made on Linux. Bank's cleaned arm reproduces 0.4500 / 0.4811 exactly. The
+Default `range_3_7` run's own cleaned arm scores 0.5334 / 0.5600, because CatBoost fits and
+SMOTENC pools differ slightly from the earlier macOS runs (up to 0.007). Each `range_3_7` lift is
+measured against the cleaned arm of the same run. The published Default reference stays 0.5318 /
+0.5576.
