@@ -79,7 +79,7 @@ def test_volume_decisions_persist_without_changing_training_outputs(
     agents = default_agents()
     if not gan_available:
         agents[Stage.MODEL_SELECTION] = lambda request, run: GeneratorOutput(
-            status=Status.SKIPPED, reason="No CTGAN set passed the gate"
+            status=Status.SKIPPED, reason="Training rows 66 are below min_rows 2000"
         )
     observed = []
 

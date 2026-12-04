@@ -194,8 +194,7 @@ def build_graph(agents=None, *, llm=None):
                     if run_state.gan_available is False:
                         decisions["ctgan"] = replace(
                             decisions["ctgan"], fill_level=0.0,
-                            reason=("No CTGAN set passed the gate: "
-                                    f"{run_state.gan_unavailable_reason}"),
+                            reason="No CTGAN set passed the gate; use cleaned real-only data.",
                         )
                     ctgan = decisions["ctgan"]
                     run_state = run_state.with_volume_decision(
