@@ -1,5 +1,6 @@
 """Capture real SDK run trees locally; no Vertex calls or LangSmith uploads."""
 
+import csv
 import json
 from types import SimpleNamespace
 
@@ -97,3 +98,34 @@ def test_missing_provider_usage_is_explicit_not_zero(monkeypatch):
     span, = spans
     assert span.metadata["usage_missing"] is True
     assert "usage_metadata" not in span.metadata
+
+
+@pytest.mark.parametrize("tracing", ["false", "true"])
+def test_local_csv_keeps_each_retry_including_invalid_json(run, monkeypatch, tracing):
+    monkeypatch.setenv("LANGSMITH_TRACING", tracing)
+    client = provider(monkeypatch, ["invalid json", '{"action":"keep","fraction":0.5}'])
+    with tracing_context(enabled="local" if tracing == "true" else False):
+        result = run_llm_step("training", "secret", "secret", Choice, options(), run,
+                              client=client)
+    assert result.fraction == .5
+    with (run.root / "llm_usage.csv").open() as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) == 2
+    assert [row["attempt"] for row in rows] == ["1", "2"]
+    for row in rows:
+        assert row == {"step": "training", "attempt": row["attempt"],
+                       "input_tokens": "120", "output_tokens": "30",
+                       "reasoning_tokens": "10", "cached_tokens": "20"}
+    assert "secret" not in (run.root / "llm_usage.csv").read_text()
+
+
+def test_local_csv_leaves_unknown_tokens_blank_and_clears_prior_usage(run, monkeypatch):
+    client = provider(monkeypatch, ['{"action":"keep","fraction":0.5}'])
+    run_llm_step("preprocessing", "secret", "secret", Choice, options(), run, client=client)
+    # The exhausted provider fails before returning usage on both attempts.
+    run_llm_step("training", "secret", "secret", Choice, options(), run, client=client)
+    with (run.root / "llm_usage.csv").open() as file:
+        rows = list(csv.DictReader(file))
+    assert len(rows) == 3 and rows[0]["input_tokens"] == "120"
+    assert all(row[key] == "" for row in rows[1:]
+               for key in ("input_tokens", "output_tokens", "reasoning_tokens", "cached_tokens"))

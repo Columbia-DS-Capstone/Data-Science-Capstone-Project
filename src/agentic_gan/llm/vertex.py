@@ -27,6 +27,7 @@ class VertexClient:
     @traceable(name="vertex.complete", run_type="llm",
                process_inputs=lambda _: {}, process_outputs=lambda _: {})
     def complete(self, system_prompt: str, context: str, output_model: type[BaseModel]):
+        self.last_usage = None
         span = get_current_run_tree()
         if span is not None:
             span.add_metadata({
@@ -65,8 +66,19 @@ class VertexClient:
                 },
                 temperature=0,
             )
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.last_usage = {
+                "input_tokens": usage.prompt_tokens,
+                "output_tokens": usage.completion_tokens,
+                "reasoning_tokens": getattr(
+                    getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None
+                ),
+                "cached_tokens": getattr(
+                    getattr(usage, "prompt_tokens_details", None), "cached_tokens", None
+                ),
+            }
         if span is not None:
-            usage = getattr(response, "usage", None)
             if usage is None:
                 span.add_metadata({"usage_missing": True})
             else:

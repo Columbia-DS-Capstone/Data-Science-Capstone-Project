@@ -64,14 +64,23 @@ def test_progress_log_shows_stage_tool_llm_and_next_action(tmp_path, monkeypatch
 def test_dataset_configs_cover_all_four_sources():
     assert set(DATASETS) == {"bank_marketing", "default", "polish", "ieee_cis"}
     assert {config_for_dataset(name).target for name in DATASETS} == {"y", "bankrupt", "isFraud"}
+    assert all(config_for_dataset(name).fill_levels == [0.01, 0.025, 0.05, 0.10, 0.25]
+               for name in DATASETS)
 
 
 @pytest.mark.parametrize("levels", [[0.10], [0.01, 0.025, 0.05, 0.10, 0.25]])
-def test_volume_decisions_persist_without_changing_training_outputs(tmp_path, monkeypatch, levels):
+@pytest.mark.parametrize("gan_available", [True, False])
+def test_volume_decisions_persist_without_changing_training_outputs(
+    tmp_path, monkeypatch, levels, gan_available
+):
     from agentic_gan.tools.volume import VolumeDecision
 
     cfg = config(tmp_path).updated(fill_levels=levels)
     agents = default_agents()
+    if not gan_available:
+        agents[Stage.MODEL_SELECTION] = lambda request, run: GeneratorOutput(
+            status=Status.SKIPPED, reason="Training rows 66 are below min_rows 2000"
+        )
     observed = []
 
     def training(request, run):
@@ -102,11 +111,14 @@ def test_volume_decisions_persist_without_changing_training_outputs(tmp_path, mo
     state, run = run_pipeline(cfg, agents=agents, runs_dir=tmp_path / "runs", llm=FakeLLM([]))
     assert state.is_complete and not state.failed_stage
     assert run.load_state() == state
-    assert state.volume_decision["ctgan"].fill_level == levels[0]
-    assert state.volume_decision["smotenc"].fill_level == 0
+    assert state.volume_decision.level == (levels[0] if gan_available else 0.0)
+    assert ("positive lift" if gan_available else "No CTGAN set passed the gate") in (
+        state.volume_decision.reason
+    )
     decisions = read_decisions(run)
     rows = decisions[decisions.rule.eq("volume_decision")]
     assert {row["arm"] for row in rows.outcome} == {"ctgan", "smotenc"}
+    assert next(row for row in rows.outcome if row["arm"] == "smotenc")["fill_level"] == 0
     assert all(row["split"] == "validation" for row in rows.inputs)
     assert run.load_manifest().verify(run) == []
 

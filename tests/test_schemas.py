@@ -224,7 +224,7 @@ def test_config_defaults():
         0.2,
         0.2,
     )
-    assert config.fill_levels == [0.01, 0.025, 0.05, 0.10, 0.25]
+    assert config.fill_levels == [0.10]
     assert config.max_attempts == 3
     assert config.seeds == [42]
 

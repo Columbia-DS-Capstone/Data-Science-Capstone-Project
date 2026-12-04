@@ -6,6 +6,12 @@ rule hash before and after the call, retries once, and logs either the answer, a
 fallback, or a rejected rule change to `decisions.jsonl`. The graph still decides
 stage routes and quality gates in Python.
 
+Every call attempt also appends a row to `llm_usage.csv` in the run folder, even when
+LangSmith is off. Rows include the step, attempt, input, output, reasoning and cached
+token counts. Retries and invalid JSON responses keep their own usage. Counts the provider
+does not return are blank, including requests that fail before returning a response;
+they are not assumed to be zero. This local file contains no prompts or credentials.
+
 ## LangSmith token and cost tracing
 
 The pipeline uses the installed LangSmith SDK directly. In `.env`, enable

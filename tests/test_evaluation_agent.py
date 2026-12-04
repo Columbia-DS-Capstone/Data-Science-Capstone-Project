@@ -10,8 +10,8 @@ from test_training_agent import make_experiment, tiny_suite
 from agentic_gan.agents import evaluation
 from agentic_gan.agents.training import run_training
 from agentic_gan.llm import FakeLLM, RuleOverrideError
-from agentic_gan.orchestrator.decisions import read_decisions
-from agentic_gan.schemas import EvaluationInput, Stage, Status
+from agentic_gan.orchestrator.decisions import log_decision, read_decisions
+from agentic_gan.schemas import EvaluationInput, Stage, Status, VolumeDecision
 from agentic_gan.tools import baselines
 
 
@@ -196,6 +196,26 @@ def test_volume_choice_is_verified_and_highlighted_in_report(experiment, level):
     assert set(chosen.fill_level) == {level}
     verified = evaluation.evaluation_tools.verify_report_numbers(report, result.metrics_table_paths)
     assert verified.verified
+
+
+def test_report_reads_per_arm_evidence_with_single_ctgan_state(experiment):
+    request, run = experiment
+    run.load_state().with_volume_decision(
+        VolumeDecision(level=0.0, reason="No CTGAN set passed the gate")
+    ).save(run.state_path)
+    for arm, level in (("ctgan", 0.0), ("smotenc", 0.25)):
+        log_decision("orchestrator", "volume_decision", {"split": "validation"},
+                     {"arm": arm, "fill_level": level, "reason": "Validation choice",
+                      "lift": 0.0, "lo": 0.0, "hi": 0.0, "evidence": []},
+                     "Validation choice", run=run)
+    result = evaluation.run_evaluation(request, run, client=FakeLLM([answer()]))
+    assert result.status is Status.SUCCESS and result.numbers_verified
+    report = result.report_path.read_text()
+    assert "Chosen fill 0% for ctgan because Validation choice" in report
+    assert "Chosen fill 25% for smotenc because Validation choice" in report
+    assert evaluation.evaluation_tools.verify_report_numbers(
+        report, result.metrics_table_paths
+    ).verified
 
 
 def test_rule_mutation_is_rejected(experiment):

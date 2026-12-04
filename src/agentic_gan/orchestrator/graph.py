@@ -3,7 +3,7 @@
 import hashlib
 import inspect
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TypedDict
 from uuid import uuid4
@@ -32,6 +32,7 @@ from agentic_gan.schemas import (
     TrainingOutput,
     TrainingRequest,
     Verdict,
+    VolumeDecision,
 )
 from agentic_gan.tools.quality_fidelity import RULES
 from agentic_gan.tools.volume import decisions_from_models
@@ -80,6 +81,7 @@ def config_for_dataset(dataset: str) -> RunConfig:
         target=source.target,
         positive_class=source.positive_class,
         gan_bounds=dict(DEFAULT_GAN_BOUNDS),
+        fill_levels=[0.01, 0.025, 0.05, 0.10, 0.25],
     )
 
 
@@ -189,8 +191,14 @@ def build_graph(agents=None, *, llm=None):
                     decisions = decisions_from_models(
                         metrics_path.parent, pd.read_csv(metrics_path), seed=seed
                     )
+                    if run_state.gan_available is False:
+                        decisions["ctgan"] = replace(
+                            decisions["ctgan"], fill_level=0.0,
+                            reason="No CTGAN set passed the gate; use cleaned real-only data.",
+                        )
+                    ctgan = decisions["ctgan"]
                     run_state = run_state.with_volume_decision(
-                        {arm: asdict(decision) for arm, decision in decisions.items()}
+                        VolumeDecision(level=ctgan.fill_level, reason=ctgan.reason)
                     )
                     for arm, decision in decisions.items():
                         log_decision(

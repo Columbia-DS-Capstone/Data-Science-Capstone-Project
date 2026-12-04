@@ -1,5 +1,6 @@
 """Validate bounded LLM answers and log every decision."""
 
+import csv
 import math
 import os
 from collections.abc import Callable, Mapping
@@ -111,6 +112,7 @@ def run_llm_step(
     check_rules()
     last_error = None
     for attempt in range(2):
+        call_client = None
         try:
             log_progress(
                 role,
@@ -120,7 +122,19 @@ def run_llm_step(
             )
             with tracing_context(metadata={"agent": role, "run_id": run.run_id,
                                            "thread_id": run.run_id, "attempt": attempt + 1}):
-                answer = (client or VertexClient()).complete(system_prompt, context, output_model)
+                try:
+                    call_client = client or VertexClient()
+                    answer = call_client.complete(system_prompt, context, output_model)
+                finally:
+                    path = run.root / "llm_usage.csv"
+                    fields = ["step", "attempt", "input_tokens", "output_tokens",
+                              "reasoning_tokens", "cached_tokens"]
+                    usage = getattr(call_client, "last_usage", None) or {}
+                    with path.open("a", encoding="utf-8", newline="") as file:
+                        writer = csv.DictWriter(file, fieldnames=fields)
+                        if file.tell() == 0:
+                            writer.writeheader()
+                        writer.writerow({"step": role, "attempt": attempt + 1, **usage})
             check_rules()
             result = _validate(answer, output_model, options)
             log_decision(

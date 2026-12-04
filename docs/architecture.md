@@ -213,7 +213,7 @@ flowchart LR
 ![The volume loop](volume_loop_diagram.png)
 
 1. Profile the training data and set the real-only baseline (Pre-processing Agent). The `baseline` arm is fill level 0.
-2. Choose the volumes and generate. The volumes are the fill levels in the config, set per dataset. The default grid is 0.01, 0.025, 0.05, 0.10 and 0.25. Smaller fills check whether augmentation helps before choosing the real-only alternative. The Model Selection Agent generates one set per level.
+2. Choose the volumes and generate. The volumes are the fill levels in the config, set per dataset. The dataset pipeline grid is 0.01, 0.025, 0.05, 0.10 and 0.25; the RunConfig default remains 0.10. Smaller fills check whether augmentation helps before choosing the real-only alternative. The Model Selection Agent generates one set per level.
 3. Quality check each set. A level that passes goes on. If no level passes, reject the batch, revise the generator and retry within the budget (`max_attempts`). If the budget is exhausted, use real data only and add 0 rows.
 4. Test the accepted volumes on real validation data. The Training Agent fits `gan`, and `smote` as the comparison, at every accepted level and for every seed.
 5. Ask whether the validation gain is reliable. Choose the greatest reliable lift, breaking ties toward less fill; otherwise use real data only and add 0 rows.
@@ -229,7 +229,7 @@ flowchart LR
 
 **Building blocks.** `paired_bootstrap` and `load_selected_scores` in `tools/evaluation.py` supply the validation intervals and aligned selected-model scores. `reliable_gain` remains a separate reporting rule involving both validation and test; it cannot influence volume selection.
 
-**Where it runs.** After training and before evaluation, the orchestrator calls `tools/volume.py` on the saved validation predictions, separately for CTGAN and SMOTENC. It chooses the largest lift whose paired-bootstrap lower bound exceeds zero (ties use less fill), or 0.0 when none qualifies. It persists each decision and its evidence in state and the decision log. Test scores are never loaded for this decision. The report highlights chosen rows and explains the choice; historical unset decisions remain supported. Training evaluates every accepted level in one pass instead of adding volume step by step. That costs more compute but is simpler and reproducible, which is why the Credit Card Fraud grid is reduced (`docs/fraud_dataset_recommendation.md`).
+**Where it runs.** After training and before evaluation, the orchestrator calls `tools/volume.py` on the saved validation predictions, separately for CTGAN and SMOTENC. It chooses the largest lift whose paired-bootstrap lower bound exceeds zero (ties use less fill), or 0.0 when none qualifies. It stores the CTGAN choice as level and reason in state, and both arms with their evidence in the decision log. Test scores are never loaded for this decision. The report highlights chosen rows and explains the choice; historical unset decisions remain supported. Training evaluates every accepted level in one pass instead of adding volume step by step. That costs more compute but is simpler and reproducible, which is why the Credit Card Fraud grid is reduced (`docs/fraud_dataset_recommendation.md`).
 
 ## 5. Sub-agents
 

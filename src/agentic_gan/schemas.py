@@ -132,10 +132,7 @@ class RunConfig(Schema):
     # One model seed by default (issue 138): arm comparisons take their uncertainty from a paired
     # bootstrap over the evaluation rows. List more seeds for a multi-seed run.
     seeds: list[int] = Field(default_factory=lambda: [42], min_length=1)
-    # Include smaller fills; validation alone chooses a level or no synthetic rows.
-    fill_levels: list[FillLevel] = Field(
-        default_factory=lambda: [0.01, 0.025, 0.05, 0.10, 0.25], min_length=1
-    )
+    fill_levels: list[FillLevel] = Field(default_factory=lambda: [0.10], min_length=1)
     synthetic_weight: float = Field(1.0, gt=0, le=1.0)
     quality_gate: QualityThresholds = Field(default_factory=QualityThresholds)
     sanity_rules: list[str] = Field(default_factory=list)
