@@ -62,8 +62,10 @@ WGAN_DEFAULTS = {
 }
 # Testing aid: set to False to skip the WGAN-GP backup and go straight to CTGAN.
 WGAN_BACKUP_ENABLED = True
-# Testing aid: set to False to skip TimeGAN and train CTGAN on the same attempt.
-TIMEGAN_ENABLED = True
+# TimeGAN is off by default. A Default run takes about 26 min (1,541 s,
+# docs/notes/timegan_default.md) and fails 4 fidelity checks, so attempt 1 trains CTGAN.
+# Set True to run TimeGAN on attempt 1.
+TIMEGAN_ENABLED = False
 # epochs is epochs per phase. 100 finished the Default run in issue #99; 300 would not.
 TIMEGAN_DEFAULTS = {
     "epochs": 100,

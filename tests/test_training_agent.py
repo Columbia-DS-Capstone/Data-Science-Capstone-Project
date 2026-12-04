@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 from dataclasses import asdict
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -429,6 +430,38 @@ def test_cv_gan_factory_receives_only_fold_training_rows(experiment):
 
 
 def test_real_four_model_suite_smoke(tmp_path):
+    # macOS: once an earlier test has loaded torch, LightGBM's fit segfaults in this process
+    # (two OpenMP runtimes). Re-run this smoke alone in a clean interpreter; assertions stay.
+    import subprocess
+    import sys
+
+    from agentic_gan.utils.openmp import LIBRARY_PATH, sklearn_openmp_dir
+
+    child_env = "AGENTIC_GAN_TRAINING_SMOKE_CHILD"
+    if sys.platform == "darwin" and "torch" in sys.modules and os.environ.get(child_env) != "1":
+        env = os.environ.copy()
+        env[child_env] = "1"
+        folder = sklearn_openmp_dir()
+        if folder is not None:
+            prior = env.get(LIBRARY_PATH, "")
+            env[LIBRARY_PATH] = str(folder) if not prior else f"{folder}{os.pathsep}{prior}"
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                f"{Path(__file__).resolve()}::test_real_four_model_suite_smoke",
+                "-q",
+                "--tb=short",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert done.returncode == 0, done.stdout + "\n" + done.stderr
+        return
+
     request, run, *_ = make_experiment(tmp_path)
     request = request.updated(config=request.config.updated(seeds=[42], fill_levels=[0.25]))
     result = training.run_training(request, run)

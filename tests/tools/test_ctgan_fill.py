@@ -110,7 +110,7 @@ def test_selection_record_for_default_names_timegan_and_the_dc4_override():
     record = _fill().selection_record(frame, "default", "y")
     assert record["status"] == "selected"
     assert record["generator"] == "timegan"
-    assert record["trainable"] is False
+    assert record["trainable"] is True
     assert record["fallback"] == "ctgan"
     assert record["trained"] == "ctgan"
     assert "DC-4" in record["override"]

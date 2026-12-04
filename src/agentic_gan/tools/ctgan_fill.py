@@ -206,9 +206,9 @@ def _override(result: SelectionResult) -> str:
         return "none: the rule selected CTGAN."
     if result.generator == "timegan":
         return (
-            "CTGAN was trained as the documented fallback (rule DC-4, CTGAN on the flattened "
-            "wide table) because TimeGAN is not implemented. The rule's choice is TimeGAN for "
-            f"{result.scope or 'the temporal block'}."
+            f"The rule selects TimeGAN for {result.scope or 'the temporal block'}, but this "
+            "EDA script trains CTGAN as the documented DC-4 fallback on the flattened wide "
+            "table."
         )
     if result.generator == "wgan_gp":
         return (
